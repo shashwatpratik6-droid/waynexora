@@ -1,6 +1,7 @@
 """Local-only Waynexora pilot. Loopback only."""
 
-import os, sqlite3, secrets, json, re, sys
+import sqlcipher3 as sqlite3
+import os, secrets, json, re, sys
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
@@ -38,10 +39,7 @@ SAMPLES = [
 
 
 def db():
-    c = sqlite3.connect(DB, timeout=5)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
+    return vault.connect(DB)
 
 
 def baseline():
@@ -89,6 +87,7 @@ ORIGIN = os.getenv("ORIGIN", f"http://127.0.0.1:{PORT}")
 
 
 def init():
+    vault.initialize(DB)
     baseline()
     with closing(db()) as c, c:
         if not c.execute("pragma user_version").fetchone()[0]:
@@ -105,6 +104,12 @@ def init():
             c.executescript(
                 "BEGIN;\n" + (ROOT / "migration3.sql").read_text() + "\nCOMMIT;"
             )
+        if c.execute("pragma user_version").fetchone()[0] == 3:
+            c.executescript(
+                "BEGIN;\n" + (ROOT / "migration4.sql").read_text() + "\nCOMMIT;"
+            )
+        if c.execute("pragma user_version").fetchone()[0] != 4:
+            raise RuntimeError("Unsupported database version")
         cleanup(c)
 
 
@@ -251,18 +256,6 @@ class Pilot:
         out["groups"] = [
             r[0] for r in self.run("select topic from groups_joined where owner=?", me)
         ]
-        out["entries"] = self.all(
-            """select e.id,e.kind,e.topic,e.title,e.body,e.extra,e.parent,e.goal,u.alias,
-        (select count(*) from reactions where target=e.id) as hearts,
-        exists(select 1 from reactions where target=e.id and owner=?) as liked
-        from entries e join users u on e.owner=u.id where e.status='approved' and e.visibility='community' and u.suspended=0
-        and (e.parent is null or exists(select 1 from entries root join users a on root.owner=a.id where root.id=e.parent and root.status='approved' and root.topic=e.topic and a.suspended=0))
-        and u.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)
-        order by e.id desc""",
-            me,
-            me,
-            me,
-        )
         out["peers"] = [
             dict(alias=p["alias"], topic=p["topic"], goal=p["goal"])
             for p in self.run(
@@ -300,6 +293,58 @@ class Pilot:
             before,
         )
         return dict(messages=rows[:50][::-1], more=len(rows) > 50)
+
+    def feed(self, d):
+        me = self.uid
+        topic = pick(d.get("topic"), TOPICS)
+        parent = d.get("parent")
+        before = d.get("before", 2**63 - 1)
+        query = d.get("query", "")
+        require(
+            type(before) == int
+            and 0 < before < 2**63
+            and isinstance(query, str)
+            and len(query) <= 100
+        )
+        if parent is not None:
+            require(
+                type(parent) == int
+                and 0 < parent < 2**63
+                and self.one(
+                    """select e.id from entries e join users u on u.id=e.owner
+                where e.id=? and e.topic=? and e.parent is null and e.status='approved' and e.visibility='community' and u.suspended=0
+                and u.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)""",
+                    parent,
+                    topic,
+                    me,
+                    me,
+                )
+            )
+        result = self.all(
+            """select e.id,e.kind,e.topic,e.title,e.body,e.extra,e.parent,e.goal,u.alias,
+            (select count(*) from reactions where target=e.id) as hearts,
+            exists(select 1 from reactions where target=e.id and owner=?) as liked,
+            exists(select 1 from entries child join users author on child.owner=author.id
+               where child.parent=e.id and child.status='approved' and child.visibility='community' and child.topic=e.topic and author.suspended=0
+               and author.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)) as replies
+            from entries e join users u on e.owner=u.id
+            where e.status='approved' and e.visibility='community' and u.suspended=0
+            and u.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)
+            and e.parent is ? and e.topic=? and e.id<? and (?=0 or e.kind='story')
+            and instr(lower(e.title || ' ' || e.body),lower(?))>0
+            order by e.id desc limit 11""",
+            me,
+            me,
+            me,
+            me,
+            me,
+            parent,
+            topic,
+            before,
+            int(d.get("stories") is True),
+            query,
+        )
+        return dict(items=result[:10], more=len(result) > 10)
 
     def chats(self):
         me = self.uid
@@ -376,6 +421,8 @@ class Pilot:
             self.case(me, "appeal", None, safe(d.get("reason"), 500))
             return
         require(not u["suspended"])
+        if a == "feed":
+            return self.feed(d)
         i = d.get("id")
         if i is not None and (type(i) != int or not 0 < i < 2**63):
             raise ValueError("Invalid selection.")
@@ -601,7 +648,12 @@ class Pilot:
                 return {"urgent": urgent(reason)}
             else:
                 require(r["status"] == "accepted")
-                limit(me + "chat", 15)
+                sent = self.one(
+                    "select count(*) from messages where owner=? and created>datetime('now','-60 seconds')",
+                    me,
+                )[0]
+                if sent >= 15:
+                    raise ValueError("Please wait a minute and try again.")
                 body = safe(d.get("body"))
                 if urgent(body):
                     return {"urgent": True, "held": True}
@@ -923,9 +975,16 @@ def stream(handler):
         streams.release()
 
 
-def throttle(c, action, d):
+def throttle(c, action, d, user=None):
     # Commit the counter even when credential verification later rolls back.
-    if action not in (
+    quotas = {
+        "request": 6,
+        "guide": 15,
+        "entry": 20,
+        "report": 10,
+        "flag": 10,
+    }
+    if action not in quotas and action not in (
         "login",
         "join",
         "recover",
@@ -938,6 +997,9 @@ def throttle(c, action, d):
     ):
         return
     bucket = "auth:" + action
+    if action in quotas:
+        require(user)
+        bucket = "account:" + user + ":" + action
     if action == "login":
         bucket += ":" + digest(str(d.get("alias", "")).strip().casefold())
     c.execute("begin immediate")
@@ -950,11 +1012,20 @@ def throttle(c, action, d):
         0
     ]
     c.commit()
-    if n > 12:
+    if n > quotas.get(action, 12):
         raise ValueError("Please wait a minute and try again.")
 
 
+# Serialize short write transactions before acquiring a SQLCipher file lock.
+# Event streams continue using independent read connections.
+writer = threading.Lock()
+
+
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
     def log_message(self, *args):
         pass
 
@@ -1013,9 +1084,10 @@ class Handler(BaseHTTPRequestHandler):
                 require(0 < n <= 24000)
                 d = json.loads(self.rfile.read(n))
                 require(isinstance(d, dict))
-            with closing(db()) as c, c:
+            with writer, closing(db()) as c, c:
                 if post:
-                    throttle(c, p[5:], d)
+                    prior = Pilot(c, SimpleCookie(self.headers.get("Cookie", "")))
+                    throttle(c, p[5:], d, prior.uid)
                 c.execute("begin immediate")
                 app = Pilot(c, SimpleCookie(self.headers.get("Cookie", "")))
                 if post and app.u:
@@ -1023,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.headers.get("X-Session") == digest("browser:" + app.token)
                     )
                 out = app.action(p[5:], d) if post else app.state()
-            if post and p != "/api/history":
+            if post and p not in ("/api/history", "/api/feed"):
                 notify_clients()
             self.respond(out or {"ok": True}, cookies=app.cookies)
         except Denied:
@@ -1059,6 +1131,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["migrate-encryption"]:
+        print("Protected snapshot", vault.migrate(DB))
+        init()
+        sys.exit(0)
     if len(sys.argv) == 4 and sys.argv[1] == "restore":
         print(vault.restore(sys.argv[2], sys.argv[3]))
         sys.exit(0)

@@ -141,7 +141,12 @@ class PilotTest(unittest.TestCase):
     def test_review(self):
         self.post(self.a, "entry", **self.e)
         i = self.state(self.a)["mine"][0]["id"]
-        self.assertFalse(any(e["id"] == i for e in self.state(self.b)["entries"]))
+        self.assertFalse(
+            any(
+                e["id"] == i
+                for e in self.post(self.b, "feed", topic="College life")["items"]
+            )
+        )
         old = next(x for x in self.state(self.mod)["pending"] if x["id"] == i)
         self.post(self.b, "approve", 403, id=i, revision=old["revision"])
         self.post(self.a, "entry", id=i, **(self.e | dict(body="Changed")))
@@ -162,7 +167,12 @@ class PilotTest(unittest.TestCase):
         self.post(self.b, "group", join=True, topic="College life")
         self.post(self.b, "entry", **reply)
         self.post(self.b, "report", id=i, reason="Concern")
-        self.assertFalse(any(e["id"] == i for e in self.state(self.c)["entries"]))
+        self.assertFalse(
+            any(
+                e["id"] == i
+                for e in self.post(self.c, "feed", topic="College life")["items"]
+            )
+        )
         self.post(self.mod, "reject", id=i, revision=old["revision"], code=403)
         self.post(self.a, "delete-account", confirm=True, current=PASS)
         self.assertEqual(self.state(self.b)["mine"], [])
@@ -317,11 +327,11 @@ class PilotTest(unittest.TestCase):
         vault.restore(path, target)
         with self.assertRaises(FileExistsError):
             vault.restore(path, target)
-        with closing(sqlite3.connect(target)) as copy:
+        with closing(vault.connect(target)) as copy:
             self.assertFalse(
                 copy.execute("select count(*) from sessions").fetchone()[0]
             )
-            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 3)
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 4)
             self.assertEqual(copy.execute("pragma integrity_check").fetchone()[0], "ok")
             self.assertFalse(copy.execute("pragma foreign_key_check").fetchall())
             self.assertTrue(copy.execute("select count(*) from users").fetchone()[0])
@@ -433,3 +443,31 @@ class PilotTest(unittest.TestCase):
         self.post(self.c, "history", 403, id=i, before=before)
         self.post(self.a, "block", id=i)
         self.post(self.b, "history", 403, id=i, before=before)
+
+    def test_feed_pages(self):
+        with closing(server.db()) as c, c:
+            alias = self.state(self.a)["me"]["alias"]
+            uid = c.execute("select id from users where alias=?", (alias,)).fetchone()[
+                0
+            ]
+            c.executemany(
+                "insert into entries(owner,kind,title,topic,body,visibility,status) values(?,'story','Synthetic','Career',?,'community','approved')",
+                [(uid, "Unique page test " + str(i)) for i in range(11)],
+            )
+            root = c.execute("select max(id) from entries").fetchone()[0]
+            c.execute(
+                "insert into entries(owner,kind,title,topic,body,visibility,status,parent) values(?,'reply','Reply','Career','text','community','approved',?)",
+                (uid, root),
+            )
+        d = dict(topic="Career", query="Unique page test", stories=True)
+        first = self.post(self.b, "feed", **d)
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["items"]), 10)
+        self.assertTrue(first["items"][0]["replies"])
+        second = self.post(self.b, "feed", before=first["items"][-1]["id"], **d)
+        self.assertEqual(len(second["items"]), 1)
+        self.assertEqual(
+            len(self.post(self.b, "feed", parent=root, topic="Career")["items"]), 1
+        )
+        self.post(self.a, "delete-entry", id=root)
+        self.post(self.b, "feed", 403, parent=root, topic="Career")

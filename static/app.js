@@ -737,8 +737,10 @@ function go(to) {
   }
   if (!["key", "pair"].includes(to) && (result?.recovery || result?.seed))
     result = null;
+  feedVersion++;
   page = to;
   render();
+  if ($("#posts")) fetchPosts();
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -839,6 +841,7 @@ document.addEventListener("click", async (ev) => {
         await send(a, { id, confirm: true });
       return;
     }
+    if (a === "posts") return await fetchPosts(id || null, el);
     if (await special(a, id)) return;
     go(a);
   } catch (e) {
@@ -940,6 +943,44 @@ const search = () =>
     "Search",
   );
 const empty = (t) => "<article>" + t + "</article>";
+let feedVersion = 0;
+async function fetchPosts(parent = null, button = null) {
+  const version = feedVersion;
+  const target = parent ? $("#replies" + parent) : $("#posts");
+  if (!target) return;
+  if (button) button.disabled = true;
+  try {
+    const before = Number(target.dataset.cursor) || undefined;
+    const data = await api("feed", {
+      parent,
+      before,
+      topic,
+      query: parent ? "" : query,
+      stories: page === "book",
+    });
+    if (version !== feedVersion || !target.isConnected) return;
+    if (button) button.remove();
+    if (!before) target.replaceChildren();
+    target.insertAdjacentHTML(
+      "beforeend",
+      data.items.map(post).join("") ||
+        empty("No approved posts match. Try another topic."),
+    );
+    if (data.more) {
+      target.dataset.cursor = data.items.at(-1).id;
+      target.insertAdjacentHTML(
+        "beforeend",
+        b("Load more", "posts", "outline", parent || 0),
+      );
+    }
+  } catch (err) {
+    if (button) button.disabled = false;
+    else if (target.isConnected)
+      target.innerHTML = b("Retry", "posts", "outline", parent || 0);
+    notice(err.message);
+  }
+}
+
 function post(e) {
   const actions = e.sample
     ? ""
@@ -957,10 +998,13 @@ function post(e) {
     actions +
     (page === "groups" && !e.parent
       ? (S.groups.includes(topic) ? b("Reply", "reply", "outline", e.id) : "") +
-        S.entries
-          .filter((r) => r.parent === e.id)
-          .map(post)
-          .join("")
+        (e.replies
+          ? '<div id="replies' +
+            e.id +
+            '">' +
+            b("Read replies", "posts", "outline", e.id) +
+            "</div>"
+          : "")
       : "") +
     "</article>"
   );
@@ -974,7 +1018,7 @@ function more() {
     case "book":
     case "groups": {
       let group = page === "groups";
-      let list = [...(S.entries || []), ...(group ? [] : S.samples)].filter(
+      let list = [...(group ? [] : S.samples)].filter(
         (e) =>
           !e.parent &&
           e.topic === topic &&
@@ -1001,8 +1045,9 @@ function more() {
               "outline",
             ) + b("Write a post", "post", "primary")
           : b("Share an experience", "story", "primary")) +
+        (u ? '<div id="posts" aria-live="polite">Loading posts…</div>' : "") +
         (list.map(post).join("") ||
-          empty("No posts match your search. Try a different topic."))
+          (!u ? empty("No sample for this topic.") : ""))
       );
     }
     case "people": {
