@@ -79,6 +79,7 @@ def safe(v, n=1000):
 
 
 import time, hashlib, threading
+import vault
 from collections import defaultdict, deque
 from urllib.request import Request, urlopen
 
@@ -100,18 +101,25 @@ def init():
                 "BEGIN;\n" + (ROOT / "migration2.sql").read_text() + "\nCOMMIT;"
             )
 
-
-def digest(key):
-    return hashlib.sha256(key.encode()).hexdigest()
-
-
-class Denied(Exception):
-    pass
+        if c.execute("pragma user_version").fetchone()[0] == 2:
+            c.executescript(
+                "BEGIN;\n" + (ROOT / "migration3.sql").read_text() + "\nCOMMIT;"
+            )
+        cleanup(c)
 
 
-def require(ok):
-    if not ok:
-        raise Denied()
+def cleanup(c):
+    c.execute(
+        "delete from messages where request_id in (select id from requests where closed_at<unixepoch()-2592000)"
+    )
+    c.execute("delete from sessions where expires<=unixepoch()")
+    c.execute("delete from enrollment where expires<=unixepoch()")
+    c.execute("delete from security_events where at<datetime('now','-30 days')")
+    c.execute("delete from visits where seen<unixepoch()-2592000")
+    c.execute("delete from attempts where started<=unixepoch()-60")
+
+
+from identity import authenticate, verify, verify_otp, digest, require, Denied
 
 
 def pick(v, options):
@@ -164,6 +172,7 @@ class Pilot:
         self.staff = (
             self.u
             and not self.u["suspended"]
+            and self.u["totp"]
             and self.u["role"] in ("moderator", "admin")
         )
         self.admin = self.staff and self.u["role"] == "admin"
@@ -211,12 +220,27 @@ class Pilot:
             if not re.fullmatch("[0-9a-f]{32}", self.visitor):
                 self.visitor = secrets.token_hex(16)
                 self.cookies.append(cookie("visit", self.visitor, 2592000))
-            self.run("insert or ignore into visits values(?)", digest(self.visitor))
+            self.run(
+                "insert or ignore into visits(visitor) values(?)", digest(self.visitor)
+            )
             return out
         self.event("active")
         out["me"] = {
             k: u[k] for k in ("alias", "role", "topic", "goal", "until_at", "suspended")
         }
+        out["me"].update(
+            mfa=bool(u["totp"]),
+            legacy=not bool(u["passhash"]),
+            sessions=self.one(
+                "select count(*) from sessions where owner=? and expires>unixepoch()",
+                me,
+            )[0],
+        )
+        out["binding"] = digest("browser:" + self.token)
+        out["security"] = self.all(
+            "select event,at from security_events where owner=? order by id desc limit 8",
+            me,
+        )
         out["cases"] = self.all("select kind,status from cases where owner=?", me)
         if u["suspended"]:
             return out
@@ -253,7 +277,33 @@ class Pilot:
                 me,
             )
         ]
-        out["requests"] = []
+        out["requests"] = self.chats()
+        vote = self.one(
+            "select vote,helpful,again,actions,reason,followup from votes where owner=?",
+            me,
+        )
+        out["vote"] = dict(vote) if vote else {}
+        out["checkin"] = bool(
+            self.one(
+                "select 1 from checkins where owner=? and due<=unixepoch() and answer is null",
+                me,
+            )
+        )
+        if self.staff:
+            self.queue(out)
+        return out
+
+    def history(self, rid, before=2**63 - 1):
+        rows = self.all(
+            "select m.id,m.body,m.created,u.alias from messages m join users u on m.owner=u.id where request_id=? and m.id<? order by m.id desc limit 51",
+            rid,
+            before,
+        )
+        return dict(messages=rows[:50][::-1], more=len(rows) > 50)
+
+    def chats(self):
+        me = self.uid
+        threads = []
         for r in self.run(
             "select * from requests where (sender=? or recipient=?) and status in ('pending','accepted')",
             me,
@@ -263,15 +313,12 @@ class Pilot:
             peer = r["recipient"] if outgoing else r["sender"]
             if not self.available(peer):
                 continue
-            msgs = (
-                self.all(
-                    "select m.id,m.body,m.created,u.alias from messages m join users u on m.owner=u.id where request_id=? order by m.id",
-                    r["id"],
-                )
+            history = (
+                self.history(r["id"])
                 if r["status"] == "accepted"
-                else []
+                else dict(messages=[], more=False)
             )
-            out["requests"].append(
+            threads.append(
                 dict(
                     id=r["id"],
                     outgoing=outgoing,
@@ -279,54 +326,33 @@ class Pilot:
                     goal=r["goal"],
                     status=r["status"],
                     alias=self.one("select alias from users where id=?", peer)[0],
-                    messages=msgs,
+                    **history,
                 )
             )
-        vote = self.one(
-            "select vote,helpful,again,actions,reason,followup from votes where owner=?",
-            me,
-        )
-        out["vote"] = dict(vote) if vote else {}
-        if self.staff:
-            self.queue(out)
-        return out
+        return threads
 
     def action(self, a, d):
         me = self.uid
         u = self.u
         if a not in ("logout", "delete-account"):
             limit(me or "guest", 80 if me else 25)
-        if a in ("join", "login"):
-            require(not u)
-            key = secrets.token_urlsafe(32) if a == "join" else clean(d.get("key"), 100)
-            if a == "join":
-                if d.get("adult") is not True:
-                    raise ValueError("Confirm you are 18 or older.")
-                self.uid = secrets.token_hex(16)
-                self.run(
-                    "insert into users(id,alias,adult,credential) values(?,?,1,?)",
-                    self.uid,
-                    "Peer " + secrets.token_hex(5).upper(),
-                    digest(key),
-                )
-                self.event("onboarding")
-            else:
-                row = self.one("select id from users where credential=?", digest(key))
-                require(row)
-                self.uid = row[0]
-            token = secrets.token_urlsafe(32)
-            self.run("delete from sessions where expires<=unixepoch()")
-            self.run(
-                "insert into sessions values(?,?,unixepoch()+28800)",
-                digest(token),
-                self.uid,
-            )
-            self.cookies.append(cookie("wn", token, 28800))
-            return {"key": key if a == "join" else None}
+        if a in (
+            "join",
+            "login",
+            "change",
+            "recover",
+            "rotate",
+            "revoke",
+            "enroll",
+            "activate",
+        ):
+            return authenticate(self, a, d, cookie)
         require(u and u["adult"])
         if a in ("logout", "delete-account"):
             if a == "delete-account":
                 require(d.get("confirm") is True)
+                verify(u, d.get("current"))
+                verify_otp(self, u, d.get("otp"))
                 self.run("delete from users where id=?", me)
                 self.run("delete from visits where visitor=?", digest(self.visitor))
                 self.cookies.append(cookie("visit", "", 0))
@@ -525,7 +551,7 @@ class Pilot:
                 goal,
             )
             self.event("request")
-        elif a in ("respond", "message", "block", "flag"):
+        elif a in ("respond", "message", "block", "flag", "history"):
             r = self.one(
                 "select * from requests where id=? and (sender=? or recipient=?)",
                 i,
@@ -535,6 +561,14 @@ class Pilot:
             require(r and r["status"] in ("pending", "accepted"))
             peer = r["recipient"] if r["sender"] == me else r["sender"]
             require(self.available(peer))
+            if a == "history":
+                before = d.get("before")
+                require(
+                    r["status"] == "accepted"
+                    and type(before) == int
+                    and 0 < before < 2**63
+                )
+                return self.history(i, before)
             if a == "respond":
                 status = pick(d.get("status"), ["accepted", "declined", "closed"])
                 require(
@@ -602,8 +636,24 @@ class Pilot:
                 actions,
                 int(d.get("followup") is True),
             )
+            if d.get("followup") is True:
+                self.run(
+                    "insert or ignore into checkins(owner,due) values(?,unixepoch()+604800)",
+                    me,
+                )
+            else:
+                self.run("delete from checkins where owner=?", me)
             if helpful == "Yes":
                 self.event("helpful")
+        elif a == "checkin":
+            answer = pick(d.get("answer"), ["Yes", "No", "Not sure", "Skip"])
+            require(
+                self.run(
+                    "update checkins set answer=? where owner=? and due<=unixepoch() and answer is null",
+                    answer,
+                    me,
+                ).rowcount
+            )
         elif a == "guide":
             return self.guide(d, topic, goal)
         else:
@@ -779,6 +829,10 @@ def metrics(c):
             f"select {field},count(*) from votes where {field} is not null group by {field} having count(*)>=5"
         ):
             out[field + " / " + str(v)] = n
+    for answer, n in c.execute(
+        "select answer,count(*) from checkins where answer is not null group by answer having count(*)>=5"
+    ):
+        out["Week one / " + answer] = n
     return out
 
 
@@ -801,14 +855,103 @@ def operator(args):
                 (role, args[1]),
             )
         elif args == ["backup"]:
-            path = Path(DB + "." + str(time.time_ns()) + ".bak")
-            with closing(sqlite3.connect(path)) as dest:
-                c.backup(dest)
-            print(path)
+            print(vault.backup(c, DB))
         else:
             raise SystemExit(
                 'metrics | role "Peer ALIAS" moderator|admin|member | backup'
             )
+
+
+changes = threading.Condition()
+revision = 0
+streams = threading.BoundedSemaphore(32)
+
+
+def notify_clients():
+    global revision
+    with changes:
+        revision += 1
+        changes.notify_all()
+
+
+def stream(handler):
+    if not streams.acquire(False):
+        return handler.respond({}, 503)
+    try:
+        handler.connection.settimeout(10)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.end_headers()
+        ck = SimpleCookie(handler.headers.get("Cookie", ""))
+        last = None
+        while True:
+            with changes:
+                seen = revision
+            with closing(db()) as c:
+                c.execute("BEGIN")
+                app = Pilot(c, ck)
+                if not app.u:
+                    data = {"expired": True}
+                else:
+                    data = {
+                        "alias": app.u["alias"],
+                        "suspended": bool(app.u["suspended"]),
+                        "role": app.u["role"],
+                        "requests": [] if app.u["suspended"] else app.chats(),
+                    }
+            encoded = json.dumps(data, separators=(",", ":"))
+            if encoded != last:
+                handler.wfile.write(("data: " + encoded + "\n\n").encode())
+                last = encoded
+                if data.get("expired"):
+                    return
+            else:
+                if time.monotonic() - ping < 10:
+                    with changes:
+                        changes.wait_for(lambda: revision != seen, timeout=10)
+                    continue
+                handler.wfile.write(b": keepalive\n\n")
+            handler.wfile.flush()
+            ping = time.monotonic()
+            with changes:
+                changes.wait_for(lambda: revision != seen, timeout=10)
+    except (OSError, sqlite3.Error):
+        pass
+    finally:
+        streams.release()
+
+
+def throttle(c, action, d):
+    # Commit the counter even when credential verification later rolls back.
+    if action not in (
+        "login",
+        "join",
+        "recover",
+        "activate",
+        "change",
+        "enroll",
+        "rotate",
+        "revoke",
+        "delete-account",
+    ):
+        return
+    bucket = "auth:" + action
+    if action == "login":
+        bucket += ":" + digest(str(d.get("alias", "")).strip().casefold())
+    c.execute("begin immediate")
+    c.execute("delete from attempts where started<=unixepoch()-60")
+    c.execute(
+        "insert into attempts values(?,unixepoch(),1) on conflict(bucket) do update set attempts=attempts+1",
+        (bucket,),
+    )
+    n = c.execute("select attempts from attempts where bucket=?", (bucket,)).fetchone()[
+        0
+    ]
+    c.commit()
+    if n > 12:
+        raise ValueError("Please wait a minute and try again.")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -852,6 +995,12 @@ class Handler(BaseHTTPRequestHandler):
                         else "text/css" if p.endswith("css") else "text/javascript"
                     ),
                 )
+            if p == "/api/live" and not post:
+                require(
+                    self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+                    and self.headers.get("Origin", ORIGIN) == ORIGIN
+                )
+                return stream(self)
             if not p.startswith("/api/") or (not post and p != "/api/state"):
                 return self.respond({}, 404)
             if post:
@@ -865,9 +1014,17 @@ class Handler(BaseHTTPRequestHandler):
                 d = json.loads(self.rfile.read(n))
                 require(isinstance(d, dict))
             with closing(db()) as c, c:
+                if post:
+                    throttle(c, p[5:], d)
                 c.execute("begin immediate")
                 app = Pilot(c, SimpleCookie(self.headers.get("Cookie", "")))
+                if post and app.u:
+                    require(
+                        self.headers.get("X-Session") == digest("browser:" + app.token)
+                    )
                 out = app.action(p[5:], d) if post else app.state()
+            if post and p != "/api/history":
+                notify_clients()
             self.respond(out or {"ok": True}, cookies=app.cookies)
         except Denied:
             self.respond(
@@ -902,9 +1059,23 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "restore":
+        print(vault.restore(sys.argv[2], sys.argv[3]))
+        sys.exit(0)
     init()
     if len(sys.argv) > 1:
         operator(sys.argv[1:])
     else:
+
+        def maintenance():
+            while True:
+                time.sleep(3600)
+                try:
+                    with closing(db()) as c, c:
+                        cleanup(c)
+                except sqlite3.Error:
+                    pass
+
+        threading.Thread(target=maintenance, daemon=True).start()
         print(ORIGIN, flush=True)
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

@@ -1,5 +1,8 @@
 import unittest, tempfile, os, threading, json, http.client
-import server
+import server, pyotp
+from contextlib import closing
+
+PASS = "autumn over synthetic trees"
 
 
 class PilotTest(unittest.TestCase):
@@ -21,6 +24,10 @@ class PilotTest(unittest.TestCase):
     def call(self, action, data=None, cookie=""):
         c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
         h = {"Cookie": cookie}
+        if cookie:
+            h["X-Session"] = server.digest(
+                "browser:" + server.digest(cookie.split("=", 1)[1])
+            )
         b = None
         if data is not None:
             h.update(
@@ -41,6 +48,9 @@ class PilotTest(unittest.TestCase):
 
     def setUp(self):
         server.limits.clear()
+        self.codes = {}
+        with closing(server.db()) as c, c:
+            c.execute("delete from attempts")
         self.a, self.b, self.c, self.mod = [self.join() for _ in range(4)]
         self.e = dict(
             kind="story",
@@ -58,13 +68,22 @@ class PilotTest(unittest.TestCase):
             campus="Private campus",
         )
         self.pref = dict(topic="College life", goal="Just listen")
+        self.mod = self.enable(self.mod)
         server.operator(["role", self.state(self.mod)["me"]["alias"], "admin"])
 
     def join(self):
-        status, data, cookie = self.call("join", dict(adult=True))
+        status, data, cookie = self.call("join", dict(adult=True, password=PASS))
         self.assertEqual(status, 200, data)
-        self.key = data["key"]
+        self.codes[cookie] = data["recovery"]
         return cookie
+
+    def enable(self, cookie):
+        seed = self.post(cookie, "enroll", current=PASS)["seed"]
+        code = pyotp.TOTP(seed).now()
+        status, out, session = self.call("activate", {"otp": code}, cookie)
+        self.assertEqual(status, 200, out)
+        self.assertIsNone(self.state(cookie)["me"])
+        return session
 
     def post(self, cookie, a, code=200, **d):
         status, out, _ = self.call(a, d, cookie)
@@ -96,7 +115,12 @@ class PilotTest(unittest.TestCase):
         self.post(self.mod, "logout")
         self.assertIsNone(self.state(self.mod)["me"])
         self.post("", "login", 403, key="wrong")
-        self.assertEqual(self.call("login", {"key": self.key})[0], 200)
+        self.assertEqual(
+            self.call(
+                "login", {"alias": self.state(self.a)["me"]["alias"], "password": PASS}
+            )[0],
+            200,
+        )
 
     def test_csrf(self):
         c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
@@ -140,7 +164,7 @@ class PilotTest(unittest.TestCase):
         self.post(self.b, "report", id=i, reason="Concern")
         self.assertFalse(any(e["id"] == i for e in self.state(self.c)["entries"]))
         self.post(self.mod, "reject", id=i, revision=old["revision"], code=403)
-        self.post(self.a, "delete-account", confirm=True)
+        self.post(self.a, "delete-account", confirm=True, current=PASS)
         self.assertEqual(self.state(self.b)["mine"], [])
 
     def test_guide(self):
@@ -168,7 +192,7 @@ class PilotTest(unittest.TestCase):
                     "urgent"
                 ]
             )
-        self.post(self.a, "delete-account", confirm=True)
+        self.post(self.a, "delete-account", confirm=True, current=PASS)
 
     def connect(self):
         self.post(self.b, "helper", 403, opt=True, **self.pref)
@@ -218,7 +242,7 @@ class PilotTest(unittest.TestCase):
         )
         self.post(self.mod, "restore", id=appeal["id"])
         self.assertFalse(self.state(self.a)["me"]["suspended"])
-        self.post(self.a, "delete-account", confirm=True)
+        self.post(self.a, "delete-account", confirm=True, current=PASS)
 
     def test_withdraw(self):
         i = self.connect()
@@ -227,7 +251,7 @@ class PilotTest(unittest.TestCase):
         self.post(self.a, "message", 400, id=i, body="Limited")
         self.post(self.a, "respond", id=i, status="closed")
         self.post(self.b, "message", 403, id=i, body="Closed")
-        self.post(self.a, "delete-account", confirm=True)
+        self.post(self.a, "delete-account", confirm=True, current=PASS)
         with server.db() as c:
             self.assertFalse(
                 c.execute("select 1 from messages where request_id=?", (i,)).fetchone()
@@ -255,6 +279,8 @@ class PilotTest(unittest.TestCase):
     def test_role_and_escalation(self):
         alias = self.state(self.c)["me"]["alias"]
         server.operator(["role", alias, "moderator"])
+        self.assertNotIn("pending", self.state(self.c))
+        self.c = self.enable(self.c)
         self.assertNotIn("metrics", self.state(self.c))
         self.post(self.c, "resource", 403, show=False)
         self.post(self.a, "entry", **(self.e | dict(body="immediate danger")))
@@ -272,7 +298,7 @@ class PilotTest(unittest.TestCase):
         self.post(self.c, "escalate", id=case["id"])
         self.post(self.c, "resolve", 403, id=case["id"])
         self.post(self.mod, "resolve", id=case["id"])
-        self.post(self.a, "delete-account", confirm=True)
+        self.post(self.a, "delete-account", confirm=True, current=PASS)
 
     def test_backup(self):
         from pathlib import Path
@@ -284,8 +310,126 @@ class PilotTest(unittest.TestCase):
         with redirect_stdout(buf):
             server.operator(["backup"])
         path = Path(buf.getvalue().strip())
-        with closing(sqlite3.connect(path)) as copy:
-            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 2)
+        self.assertFalse(path.read_bytes().startswith(b"SQLite"))
+        import vault
+
+        target = path.with_suffix(".restored.db")
+        vault.restore(path, target)
+        with self.assertRaises(FileExistsError):
+            vault.restore(path, target)
+        with closing(sqlite3.connect(target)) as copy:
+            self.assertFalse(
+                copy.execute("select count(*) from sessions").fetchone()[0]
+            )
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 3)
             self.assertEqual(copy.execute("pragma integrity_check").fetchone()[0], "ok")
             self.assertFalse(copy.execute("pragma foreign_key_check").fetchall())
             self.assertTrue(copy.execute("select count(*) from users").fetchone()[0])
+
+    def test_recovery_and_revocation(self):
+        name = self.state(self.a)["me"]["alias"]
+        code = self.codes[self.a]
+        self.post("", "join", 400, adult=True, password="short")
+        self.post("", "recover", 403, recovery="invalid", password=PASS)
+        self.post(self.a, "delete-account", 403, current="bad", confirm=True)
+        status, _, other = self.call("login", dict(alias=name, password=PASS))
+        self.assertEqual(status, 200)
+        self.post(self.a, "entry", **(self.e | dict(visibility="private")))
+        status, out, new = self.call(
+            "recover", dict(recovery=code, password=PASS + " new")
+        )
+        self.assertEqual(status, 200)
+        self.assertNotEqual(out["recovery"], code)
+        self.assertEqual(len(self.state(new)["mine"]), 1)
+        for token in [self.a, other]:
+            self.assertIsNone(self.state(token)["me"])
+        self.post("", "recover", 403, recovery=code, password=PASS)
+        self.post("", "login", 403, alias=name, password=PASS)
+        self.post("", "login", alias=name, password=PASS + " new")
+        self.assertNotIn(out["recovery"], str(self.state(new)))
+        status, changed, newer = self.call(
+            "change", dict(current=PASS + " new", password=PASS + " revised"), new
+        )
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.state(new)["me"])
+        self.post("", "recover", 403, recovery=out["recovery"], password=PASS)
+        self.post(newer, "revoke", current=PASS + " revised")
+        self.assertIsNone(self.state(newer)["me"])
+
+    def test_authenticator(self):
+        name = self.state(self.a)["me"]["alias"]
+        seed = self.post(self.a, "enroll", current=PASS)["seed"]
+        code = pyotp.TOTP(seed).now()
+        self.post(self.a, "activate", 403, otp="abc")
+        status, _, session = self.call("activate", dict(otp=code), self.a)
+        self.assertEqual(status, 200)
+        self.assertTrue(self.state(session)["me"]["mfa"])
+        self.post("", "login", 403, alias=name, password=PASS, otp=code)
+        self.post("", "login", 403, alias=name, password=PASS)
+        self.post("", "recover", 403, recovery=self.codes[self.a], password=PASS)
+        self.post(
+            "",
+            "login",
+            alias=name,
+            password=PASS,
+            otp=pyotp.TOTP(seed).at(__import__("time").time() + 30),
+        )
+
+    def test_upgrade(self):
+        name = self.state(self.a)["me"]["alias"]
+        with closing(server.db()) as c, c:
+            c.execute(
+                "update users set passhash=NULL,credential=?,recovery=NULL where alias=?",
+                (server.digest("old-key"), name),
+            )
+        status, _, token = self.call("login", dict(key="old-key"))
+        self.assertEqual(status, 200)
+        self.post(token, "change", current="old-key", password=PASS)
+        self.post("", "login", 403, key="old-key")
+        self.post("", "login", alias=name, password=PASS)
+
+    def test_checkin_and_cleanup(self):
+        self.post(
+            self.a,
+            "vote",
+            vote="Yes",
+            helpful="Yes",
+            again="Yes",
+            actions="Skip",
+            followup=True,
+        )
+        self.post(self.a, "checkin", 403, answer="Yes")
+        i = self.connect()
+        self.post(self.a, "respond", status="closed", id=i)
+        with closing(server.db()) as c, c:
+            c.execute("update checkins set due=0")
+            c.execute("update requests set closed_at=0 where id=?", (i,))
+            server.cleanup(c)
+            self.assertFalse(
+                c.execute("select 1 from messages where request_id=?", (i,)).fetchone()
+            )
+        self.assertTrue(self.state(self.a)["checkin"])
+        self.post(self.a, "checkin", answer="Yes")
+        self.assertFalse(self.state(self.a)["checkin"])
+        self.post(self.a, "checkin", 403, answer="Yes")
+
+    def test_authorized_history(self):
+        i = self.connect()
+        with closing(server.db()) as c, c:
+            uid = c.execute("select sender from requests where id=?", (i,)).fetchone()[
+                0
+            ]
+            c.executemany(
+                "insert into messages(request_id,owner,body) values(?,?,?)",
+                [(i, uid, "test " + str(k)) for k in range(51)],
+            )
+        live = self.state(self.b)["requests"][0]
+        self.assertEqual(len(live["messages"]), 50)
+        self.assertTrue(live["more"])
+        before = live["messages"][0]["id"]
+        old = self.post(self.b, "history", id=i, before=before)
+        self.assertEqual(len(old["messages"]), 2)
+        self.assertFalse(old["more"])
+        self.post(self.c, "history", 403, id=i, before=before)
+        self.post(self.a, "block", id=i)
+        self.post(self.b, "history", 403, id=i, before=before)
