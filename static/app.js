@@ -240,6 +240,247 @@ function body(e) {
       .join("")
   );
 }
+const secret = (label, name, auto = "current-password") =>
+  "<label>" +
+  label +
+  '<input required type="password" autocomplete="' +
+  auto +
+  '" maxlength="128" name="' +
+  name +
+  '"></label>';
+const newPass = () =>
+  secret("New passphrase • 15 to 128 characters", "password", "new-password") +
+  secret("Repeat passphrase", "repeat", "new-password");
+const otp = (required) =>
+  "<label>Authenticator code" +
+  (required ? "" : " (if enabled)") +
+  '<input name="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" ' +
+  (required ? "required" : "") +
+  "></label>";
+const reauth = () =>
+  secret(
+    S.me.legacy ? "Original sign-in key" : "Current passphrase",
+    "current",
+  ) + (S.me.mfa ? otp(true) : "");
+function security() {
+  let me = S.me;
+  const control = (label, action, fields, button) =>
+    "<details><summary>" +
+    label +
+    "</summary>" +
+    form(action, reauth() + fields, button) +
+    "</details>";
+  return (
+    title(
+      "Account security",
+      esc(me.alias) +
+        " · " +
+        me.sessions +
+        " active session" +
+        (me.sessions === 1 ? "" : "s") +
+        ". Security changes close your other sessions. Use a fresh authenticator code for each change.",
+    ) +
+    (me.legacy
+      ? empty(
+          "Set a passphrase to replace your old key and create a recovery code.",
+        )
+      : "") +
+    control(
+      me.legacy ? "Set a passphrase" : "Change passphrase",
+      "change",
+      newPass(),
+      "Save passphrase",
+    ) +
+    (me.legacy
+      ? ""
+      : (me.mfa
+          ? empty(
+              "Two-step sign-in is enabled. Keep your authenticator backed up.",
+            )
+          : control(
+              "Enable two-step sign-in",
+              "enroll",
+              "<p>Use a time-based authenticator app. Required for moderators and admins.</p>",
+              "Set up authenticator",
+            )) +
+        control(
+          "Replace recovery code",
+          "rotate",
+          "<p>Your old recovery code will stop working.</p>",
+          "Create replacement",
+        )) +
+    control("Sign out other sessions", "revoke", "", "Sign out others") +
+    "<article><h2>Recent activity</h2>" +
+    S.security
+      .map((x) => "<p>" + esc(x.event) + " · " + esc(x.at) + " UTC</p>")
+      .join("") +
+    "</article>" +
+    b("Delete account", "remove", "outline")
+  );
+}
+let events = null,
+  connection = "Connecting…";
+function closeEvents() {
+  if (events) events.close();
+  events = null;
+  connection = "Connecting…";
+}
+function setConnection(label) {
+  connection = label;
+  if ($("#connection")) $("#connection").textContent = label;
+}
+function sync() {
+  if (!S.me) {
+    closeEvents();
+    return;
+  }
+  if (events) return;
+  if (!window.EventSource) {
+    setConnection("Live updates unavailable. Use Refresh.");
+    return;
+  }
+  const stream = (events = new EventSource("/api/live"));
+  stream.onopen = () => setConnection("Live updates on");
+  stream.onerror = () =>
+    setConnection(
+      stream.readyState === 2 ? "Disconnected. Use Refresh." : "Reconnecting…",
+    );
+  stream.onmessage = (event) => {
+    if (stream !== events) return;
+    let data = JSON.parse(event.data);
+    if (
+      data.expired ||
+      data.alias !== S.me.alias ||
+      data.suspended !== !!S.me.suspended ||
+      data.role !== S.me.role
+    ) {
+      closeEvents();
+      location.reload();
+      return;
+    }
+    if (
+      S.me.suspended ||
+      JSON.stringify(data.requests) === JSON.stringify(S.requests)
+    )
+      return;
+    updateChats(data.requests);
+  };
+}
+function updateChats(requests) {
+  const previous = S.requests;
+  S.requests = requests;
+  if (page !== "chat") {
+    const tab = $("[data-to=chat]");
+    if (tab) {
+      tab.classList.add("updated");
+      tab.title = "Chat activity";
+    }
+    return;
+  }
+  const section = $("#threads");
+  if (!section) return;
+  if (!requests.length) {
+    section.innerHTML = threads();
+    return;
+  }
+  section.querySelectorAll(":scope > article").forEach((n) => {
+    if (!requests.some((r) => "thread" + r.id === n.id)) n.remove();
+  });
+  for (let r of requests) {
+    let card = $("#thread" + r.id);
+    let before = previous.find((x) => x.id === r.id);
+    if (!card) section.insertAdjacentHTML("beforeend", thread(r));
+    else if (before?.status !== r.status) card.outerHTML = thread(r);
+    else if (r.status === "accepted") {
+      let log = card.querySelector(".log"),
+        near = log.scrollHeight - log.scrollTop - log.clientHeight < 70;
+      let last = before.messages.at(-1)?.id || 0;
+      if (r.more && r.messages[0]?.id > last) {
+        log.innerHTML = "";
+        if (!card.querySelector("[data-to=older]"))
+          log.insertAdjacentHTML(
+            "beforebegin",
+            b("Earlier messages", "older", "outline", r.id),
+          );
+      }
+      for (let m of r.messages)
+        if (m.id > last) log.insertAdjacentHTML("beforeend", bubble(m));
+      if (near) log.scrollTop = log.scrollHeight;
+    }
+  }
+}
+function bubble(m) {
+  let mine = m.alias === S.me.alias;
+  return (
+    '<div data-mid="' +
+    m.id +
+    '" class="bubble ' +
+    (mine ? "own" : "") +
+    '"><strong>' +
+    esc(mine ? "You" : m.alias) +
+    "</strong><p>" +
+    esc(m.body) +
+    "</p><time>" +
+    esc(m.created) +
+    " UTC</time>" +
+    (mine ? "" : b("Report", "flag", "quiet", m.id)) +
+    "</div>"
+  );
+}
+function thread(r) {
+  return (
+    '<article id="thread' +
+    r.id +
+    '"><h2>' +
+    esc(r.alias) +
+    "</h2><p>" +
+    esc(r.topic) +
+    " · " +
+    esc(r.goal) +
+    "</p>" +
+    (r.status === "pending"
+      ? r.outgoing
+        ? "<p>Waiting for consent</p>"
+        : b("Accept", "accepted", "primary", r.id) +
+          b("Decline", "declined", "outline", r.id)
+      : (r.more ? b("Earlier messages", "older", "outline", r.id) : "") +
+        '<div class="log" role="log" aria-label="Messages with ' +
+        esc(r.alias) +
+        '" tabindex="0">' +
+        r.messages.map(bubble).join("") +
+        "</div>" +
+        form("message", field("Message", "body", "", 1000), "Send", r.id)) +
+    b("Withdraw", "closed", "quiet", r.id) +
+    b("Block", "block", "quiet", r.id) +
+    "</article>"
+  );
+}
+function threads() {
+  return (
+    S.requests.map(thread).join("") ||
+    empty("No open chats. Both peers must agree before messaging.")
+  );
+}
+function chat() {
+  return (
+    title(
+      "My chats",
+      "Closing or blocking ends contact permanently for this pilot. " + privacy,
+    ) +
+    '<div class="row"><span id="connection" role="status">' +
+    esc(connection) +
+    "</span>" +
+    b("Refresh", "refresh", "outline") +
+    '</div><div id="threads">' +
+    threads() +
+    "</div>" +
+    help()
+  );
+}
+window.addEventListener("pagehide", closeEvents);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
 function screen() {
   switch (page) {
     case "home":
@@ -248,45 +489,121 @@ function screen() {
       return (
         title(
           "Your own space",
-          "We generate a public alias and a private sign-in key. No email needed. Your account is pseudonymous. Use only fictional details during testing.",
+          "We’ll make a public alias for you. No email or real name needed. Use fictional details for this pilot.",
         ) +
         form(
           "join",
-          check(
-            "I’m 18 or older and agree to the community guidelines.",
-            "adult",
-            true,
-          ) + b("Read guidelines", "rules"),
+          newPass() +
+            check(
+              "I’m 18 or older and agree to the community guidelines.",
+              "adult",
+              true,
+            ) +
+            b("Read guidelines", "rules"),
           "Create my space",
         ) +
-        b("Already have a key? Sign in", "login")
+        b("Already joined? Sign in", "login")
       );
     case "login":
       return (
-        title("Welcome back") +
+        title(
+          "Welcome back",
+          "Use your Peer alias and passphrase. If you enabled an authenticator, enter a fresh code each time.",
+        ) +
         form(
           "login",
-          '<label>Private sign-in key<input type="password" autocomplete="current-password" name="key" required></label>',
-          "Sign in",
-        )
+          '<label>Peer alias<input name="alias" autocomplete="username" required maxlength="40"></label>' +
+            secret("Passphrase", "password") +
+            otp(false),
+          "Continue",
+        ) +
+        b("Recover account", "recover", "outline") +
+        b("Use an older sign-in key", "legacy")
+      );
+    case "legacy":
+      return (
+        title(
+          "Sign in with a legacy key",
+          "After signing in, set a passphrase in Account security to get a recovery code.",
+        ) + form("login", secret("Private sign-in key", "key"), "Continue")
+      );
+    case "recover":
+      return (
+        title(
+          "Recover your account",
+          "Use the recovery code you saved when you joined. All previous sessions will close and you’ll get a new recovery code. If you enabled an authenticator you also need its current code.",
+        ) +
+        form(
+          "recover",
+          secret("One-time recovery code", "recovery", "off") +
+            otp(false) +
+            newPass(),
+          "Reset passphrase",
+        ) +
+        b("Back to sign in", "login")
       );
     case "key":
       return (
         title(
-          "Save your private key",
-          "Store this in a password manager. Anyone with this key can access your account. It cannot be recovered.",
+          "Save your recovery code",
+          "Keep your alias with your passphrase. Store the recovery code separately, somewhere safe offline. It works once and is shown only here.",
+        ) +
+        "<article><h2>" +
+        esc(S.me.alias) +
+        "</h2><code>" +
+        esc(result.recovery) +
+        "</code><p>Never send this code to anyone. We can’t replace it if you also lose access to your account.</p></article>" +
+        b("I saved it. Continue", "continue", "primary")
+      );
+    case "pair":
+      return (
+        title(
+          "Connect an authenticator",
+          "Add a time-based account in your authenticator app. Enter this setup key manually and save a secure backup. This setup expires in ten minutes. You’ll need your authenticator even for account recovery.",
         ) +
         "<code>" +
-        esc(result.key) +
+        esc(result.seed) +
         "</code>" +
-        b("I saved it. Continue", "continue", "primary")
+        form("activate", otp(true), "Verify and enable")
+      );
+    case "security":
+      return security();
+    case "remove":
+      return (
+        title(
+          "Delete this account",
+          "This permanently removes your entries and conversations. Other people’s replies to your posts will also be removed.",
+        ) +
+        form(
+          "delete-account",
+          reauth() +
+            check("I understand this cannot be undone.", "confirm", true),
+          "Delete permanently",
+        )
       );
     case "write":
       return writer();
     case "mine":
       return (
         title("My space", esc(S.me.alias)) +
+        (S.checkin
+          ? form(
+              "checkin",
+              select(
+                "One-week check-in • Has anything you tried here helped?",
+                "answer",
+                ["Skip", "Yes", "No", "Not sure"],
+              ),
+              "Finish check-in",
+            )
+          : "") +
         b("New entry", "write", "primary") +
+        b("Account security", "security", "outline") +
+        (S.me.legacy
+          ? empty(
+              "Upgrade your old key in Account security to set up recovery.",
+            )
+          : "") +
         (S.mine
           .map(
             (e) =>
@@ -309,7 +626,7 @@ function screen() {
     case "privacy":
       return title(
         "Privacy",
-        "Your alias hides your name from peers. It does not make you untraceable. Local operators can access stored data. Private entries and campus details stay out of community feeds and AI requests. Reported messages can be reviewed. Activity counts use a browser cookie and account events. Delete your account in My space. Backups may persist up to 30 days under the pilot policy.",
+        "Your alias hides your name from peers. It does not make you untraceable. Local operators can access stored data. Private entries and campus details stay out of community feeds and AI requests. Reported messages can be reviewed. Activity counts use a browser cookie and account events. Closed chat messages are cleared after 30 days. Delete your account in My space. Backups may persist up to 30 days under the pilot policy.",
       );
     case "rules":
       return title(
@@ -343,15 +660,21 @@ function render() {
     (u
       ? b("Feedback", "feedback") +
         b("Sign out", "logout") +
-        (u.role !== "member" ? b("Review", "review") : "")
+        (u.role !== "member" && u.mfa ? b("Review", "review") : "")
       : "");
   main.className = page === "home" ? "" : "inner";
-  main.innerHTML = u?.suspended
-    ? title("Account suspended") + account()
-    : page === "help"
-      ? help()
-      : screen();
+  main.innerHTML =
+    u?.suspended &&
+    !["security", "key", "remove", "pair", "help"].includes(page)
+      ? title("Account suspended") + account()
+      : page === "help"
+        ? help()
+        : screen();
   if ($("canvas")) orbit($("canvas"));
+  document
+    .querySelectorAll(".log")
+    .forEach((n) => (n.scrollTop = n.scrollHeight));
+  sync();
 }
 function notice(msg = "") {
   $("#notice").textContent = msg;
@@ -362,12 +685,33 @@ async function api(a, d) {
       d
         ? {
             method: "POST",
-            headers: { "X-Waynexora": "1", "Content-Type": "application/json" },
+            headers: {
+              "X-Waynexora": "1",
+              "X-Session": S?.binding || "",
+              "Content-Type": "application/json",
+            },
             body: JSON.stringify(d),
           }
         : {},
     ),
     out = await r.json();
+  if (
+    !r.ok &&
+    [
+      "login",
+      "recover",
+      "enroll",
+      "change",
+      "activate",
+      "revoke",
+      "rotate",
+      "delete-account",
+    ].includes(a) &&
+    r.status === 403
+  )
+    throw Error(
+      "Check your credentials. If you use an authenticator, wait for a fresh code.",
+    );
   if (!r.ok) throw Error(out.error || "Please try again.");
   return out;
 }
@@ -379,6 +723,8 @@ function go(to) {
       "home",
       "join",
       "login",
+      "recover",
+      "legacy",
       "how",
       "rules",
       "privacy",
@@ -389,7 +735,8 @@ function go(to) {
     next = to;
     to = "join";
   }
-  if (to !== "key" && result?.key) result = null;
+  if (!["key", "pair"].includes(to) && (result?.recovery || result?.seed))
+    result = null;
   page = to;
   render();
   main.focus({ preventScroll: true });
@@ -400,7 +747,39 @@ async function load(to) {
   go(to);
 }
 async function send(a, d) {
-  let r = await api(a, d);
+  const rotates = [
+    "change",
+    "recover",
+    "rotate",
+    "revoke",
+    "activate",
+    "logout",
+    "delete-account",
+  ].includes(a);
+  if (rotates) closeEvents();
+  let r;
+  try {
+    r = await api(a, d);
+  } catch (err) {
+    if (rotates) sync();
+    throw err;
+  }
+  if (a === "message") {
+    if (r.held) {
+      notice("Message not sent. See urgent help below.");
+      return;
+    }
+    const area = $("#thread" + d.id + " textarea");
+    if (area && area.value === d.body) {
+      area.value = "";
+      area.focus();
+    }
+    notice();
+    if (!events || events.readyState !== 1)
+      updateChats((await api("state")).requests || []);
+    return;
+  }
+  if (["change", "recover", "rotate"].includes(a)) next = "security";
   if (a === "guide") {
     topic = d.topic;
     goal = d.goal;
@@ -416,6 +795,11 @@ async function send(a, d) {
   await load(
     {
       join: "key",
+      recover: "key",
+      change: "key",
+      rotate: "key",
+      enroll: "pair",
+      activate: "security",
       login: "mine",
       entry: "mine",
       logout: "home",
@@ -467,6 +851,10 @@ document.addEventListener("submit", async (ev) => {
     a = f.dataset.action,
     d = Object.fromEntries(new FormData(f));
   for (let c of f.querySelectorAll("[type=checkbox]")) d[c.name] = c.checked;
+  if ("repeat" in d) {
+    if (d.repeat !== d.password) return notice("The passphrases don’t match.");
+    delete d.repeat;
+  }
   if (f.dataset.id) d.id = Number(f.dataset.id);
   if (
     a === "entry" &&
@@ -530,7 +918,7 @@ function account() {
     "<article>" +
     b("Share feedback", "feedback", "outline") +
     b("Sign out", "logout") +
-    b("Delete account", "delete-account") +
+    b("Account security", "security", "outline") +
     (S.me.suspended || S.mine?.some((e) => e.status === "rejected")
       ? form(
           "appeal",
@@ -673,59 +1061,7 @@ function more() {
       );
     }
     case "chat":
-      return (
-        title(
-          "My chats",
-          "Refresh for new requests and messages. Closing or blocking ends contact permanently for this pilot. " +
-            privacy,
-        ) +
-        b("Refresh", "refresh", "outline") +
-        (S.requests
-          .map(
-            (r) =>
-              "<article><h2>" +
-              esc(r.alias) +
-              "</h2><p>" +
-              esc(r.status) +
-              " · " +
-              esc(r.topic) +
-              " · " +
-              esc(r.goal) +
-              "</p>" +
-              (r.status === "pending"
-                ? r.outgoing
-                  ? "Waiting for consent"
-                  : b("Accept", "accepted", "primary", r.id) +
-                    b("Decline", "declined", "outline", r.id)
-                : r.messages
-                    .map(
-                      (m) =>
-                        "<p><strong>" +
-                        esc(m.alias) +
-                        "</strong> · " +
-                        esc(m.created) +
-                        " UTC<br>" +
-                        esc(m.body) +
-                        "</p>" +
-                        (m.alias !== u.alias
-                          ? b("Report message", "flag", "quiet", m.id)
-                          : ""),
-                    )
-                    .join("") +
-                  form(
-                    "message",
-                    field("Message", "body", "", 1000),
-                    "Send",
-                    r.id,
-                  )) +
-              b("Withdraw", "closed", "quiet", r.id) +
-              b("Block", "block", "quiet", r.id) +
-              "</article>",
-          )
-          .join("") ||
-          empty("No open chats. Both peers must agree before messaging.")) +
-        help()
-      );
+      return chat();
     case "guide":
       return (
         title(
@@ -796,7 +1132,7 @@ function more() {
               v.actions,
             ) +
             check(
-              "I’m open to a follow-up in the pilot.",
+              "Show me one optional check-in in My space after seven days.",
               "followup",
               false,
               v.followup,
@@ -891,8 +1227,39 @@ async function special(a, id) {
     go("write");
     return true;
   }
+  if (a === "older") {
+    const log = $("#thread" + id + " .log"),
+      button = $("#thread" + id + " [data-to=older]");
+    button.disabled = true;
+    try {
+      const earlier = await api("history", {
+        id,
+        before: Number(log.firstElementChild.dataset.mid),
+      });
+      if (log.isConnected) {
+        const height = log.scrollHeight;
+        log.insertAdjacentHTML(
+          "afterbegin",
+          earlier.messages.map(bubble).join(""),
+        );
+        log.scrollTop += log.scrollHeight - height;
+        if (!earlier.more) {
+          button.remove();
+          log.focus();
+        }
+      }
+    } finally {
+      button.disabled = false;
+    }
+    return true;
+  }
   if (a === "refresh") {
-    await load(page);
+    if (events?.readyState === 2) closeEvents();
+    let latest = await api("state");
+    if (latest.me?.alias !== S.me.alias || latest.me.suspended)
+      return location.reload();
+    updateChats(latest.requests);
+    sync();
     return true;
   }
   if (a === "group") return act(a, { topic, join: !S.groups.includes(topic) });
@@ -928,7 +1295,11 @@ async function special(a, id) {
       a === "flag"
         ? {
             reason,
-            id: S.requests.find((r) => r.messages.some((m) => m.id === id)).id,
+            id: Number(
+              $('[data-mid="' + id + '"]')
+                .closest("article")
+                .id.slice(6),
+            ),
             message: id,
           }
         : { reason, id },

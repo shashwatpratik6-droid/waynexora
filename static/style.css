@@ -453,3 +453,112 @@ main:focus {
     padding: 32px 0;
   }
 }
+.log {
+  display: flex;
+  flex-direction: column;
+  max-height: 45vh;
+  overflow-y: auto;
+  gap: 14px;
+  padding: 8px;
+}
+.bubble {
+  align-self: flex-start;
+  border-radius: 16px 16px 16px 4px;
+  max-width: 88%;
+  padding: 12px 16px;
+  background: #312640;
+}
+.bubble.own {
+  align-self: flex-end;
+  background: #492e74;
+  border-radius: 16px 16px 4px 16px;
+}
+.bubble p {
+  margin: 4px 0;
+  color: #fcfaff;
+  white-space: pre-wrap;
+}
+.bubble time {
+  font-size: 12px;
+  color: #d8cde8;
+}
+.bubble button {
+  padding: 4px 10px;
+  font-size: 13px;
+  text-decoration: underline;
+}
+#threads article + article {
+  margin-top: 20px;
+}
+#connection {
+  color: #cbb8ff;
+}
+.updated:after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: #c9acff;
+}
+details > summary {
+  font-weight: 600;
+}
+.inner code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font: 16px/1.6 monospace;
+}
+.inner form {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.inner form button {
+  white-space: normal;
+}
+#threads form {
+  padding: 12px;
+  gap: 12px;
+}
+#threads textarea {
+  min-height: 76px;
+}
+#threads form button {
+  justify-self: end;
+}
+@media (max-width: 700px) {
+  header nav:has([data-to="chat"]) {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    width: 100%;
+  }
+  header nav:has([data-to="chat"]) button {
+    padding: 7px 2px;
+  }
+  main:has(#threads) {
+    padding-top: 24px;
+  }
+  main:has(#threads) > .row {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  main:has(#threads) > .row button {
+    padding: 7px 16px;
+  }
+  #threads h2 {
+    font-size: 20px;
+  }
+  #threads h2 + p {
+    margin-top: 4px;
+  }
+  #threads textarea {
+    min-height: 62px;
+  }
+  #threads .bubble {
+    padding: 10px 12px;
+  }
+  #threads form {
+    padding: 10px;
+  }
+}

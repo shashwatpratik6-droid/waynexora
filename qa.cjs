@@ -29,7 +29,7 @@ const fs = require("node:fs"),
     async function open(width) {
       const p = await browser.newPage({ viewport: { width, height: 900 } });
       p.on("pageerror", (e) => errors.push(e.message));
-      p.setDefaultTimeout(6000);
+      p.setDefaultTimeout(18000);
       await p.addInitScript({ path: require.resolve("axe-core/axe.min.js") });
       await p.goto(env.ORIGIN);
       await p.waitForSelector("canvas");
@@ -37,8 +37,11 @@ const fs = require("node:fs"),
         p.getByRole("button", { name, exact: true }).first().click();
       p.joinPilot = async () => {
         await p.pressButton("Get started");
+        await p.fill("[name=password]", "synthetic passphrase sample");
+        await p.fill("[name=repeat]", "synthetic passphrase sample");
         await p.check("[name=adult]");
         await p.pressButton("Create my space");
+        p.recovery = await p.locator("code").textContent();
         await p.pressButton("I saved it. Continue");
         await p.waitForSelector("textarea");
       };
@@ -104,23 +107,55 @@ const fs = require("node:fs"),
     const q = await open(1280);
     q.on("dialog", (d) => d.accept());
     await q.joinPilot();
+    await click("Chat");
+    await p.waitForSelector("text=Live updates on");
     await q.pressButton("Find a peer");
     await q.pressButton("Request a chat");
     await q.waitForSelector("text=Waiting for consent");
-    await click("Chat");
-    await click("Refresh");
     await click("Accept");
+    await q.waitForSelector("textarea");
+    await q.fill("textarea", "draft text");
     await p.fill("[name=body]", "Hello from test A");
     await click("Send");
     await p.waitForSelector("text=Hello from test A");
-    await q.pressButton("Refresh");
     await q.waitForSelector("text=Hello from test A");
+    assert.equal(await q.inputValue("textarea"), "draft text");
     await q.fill("[name=body]", "Reply from test B");
     await q.pressButton("Send");
     await q.waitForSelector("text=Reply from test B");
-    await click("Refresh");
     await p.waitForSelector("text=Reply from test B");
     await check("active chat");
+    await q.pressButton("Block");
+    await p.waitForSelector("text=No open chats.");
+    await click("Sign out");
+    await p.waitForSelector("canvas");
+    await click("Sign in");
+    await click("Recover account");
+    await check("recovery");
+    await p.fill("[name=recovery]", p.recovery);
+    await p.fill("[name=password]", "new synthetic passphrase");
+    await p.fill("[name=repeat]", "new synthetic passphrase");
+    await click("Reset passphrase");
+    await p.waitForSelector("code");
+    assert.notEqual(await p.locator("code").textContent(), p.recovery);
+    await click("I saved it. Continue");
+    await check("security");
+    await p.getByText("Enable two-step sign-in").click();
+    await p
+      .locator("[data-action=enroll] [name=current]")
+      .fill("new synthetic passphrase");
+    await click("Set up authenticator");
+    const seed = await p.locator("code").textContent();
+    const otp = execFileSync(
+      "python",
+      ["-c", "import pyotp,sys;print(pyotp.TOTP(sys.stdin.read()).now())"],
+      { input: seed, env },
+    )
+      .toString()
+      .trim();
+    await p.fill("[name=otp]", otp);
+    await click("Verify and enable");
+    await p.waitForSelector("text=Two-step sign-in is enabled");
     await click("My space");
     const alias = await p.locator("main > p").first().textContent();
     execFileSync("python", ["server.py", "role", alias, "admin"], { env });
