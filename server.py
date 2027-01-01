@@ -95,6 +95,11 @@ def init():
                 "BEGIN;\n" + (ROOT / "migration.sql").read_text() + "\nCOMMIT;"
             )
 
+        if c.execute("pragma user_version").fetchone()[0] == 1:
+            c.executescript(
+                "BEGIN;\n" + (ROOT / "migration2.sql").read_text() + "\nCOMMIT;"
+            )
+
 
 def digest(key):
     return hashlib.sha256(key.encode()).hexdigest()
@@ -227,6 +232,7 @@ class Pilot:
         (select count(*) from reactions where target=e.id) as hearts,
         exists(select 1 from reactions where target=e.id and owner=?) as liked
         from entries e join users u on e.owner=u.id where e.status='approved' and e.visibility='community' and u.suspended=0
+        and (e.parent is null or exists(select 1 from entries root join users a on root.owner=a.id where root.id=e.parent and root.status='approved' and root.topic=e.topic and a.suspended=0))
         and u.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)
         order by e.id desc""",
             me,
@@ -239,6 +245,13 @@ class Pilot:
                 "select * from users where helper=1 and until_at>unixepoch()"
             )
             if self.available(p["id"])
+            and not self.one(
+                "select 1 from requests where (sender=? and recipient=?) or (sender=? and recipient=?)",
+                me,
+                p["id"],
+                p["id"],
+                me,
+            )
         ]
         out["requests"] = []
         for r in self.run(
@@ -262,6 +275,8 @@ class Pilot:
                 dict(
                     id=r["id"],
                     outgoing=outgoing,
+                    topic=r["topic"],
+                    goal=r["goal"],
                     status=r["status"],
                     alias=self.one("select alias from users where id=?", peer)[0],
                     messages=msgs,
@@ -279,7 +294,8 @@ class Pilot:
     def action(self, a, d):
         me = self.uid
         u = self.u
-        limit(me or "guest", 80 if me else 25)
+        if a not in ("logout", "delete-account"):
+            limit(me or "guest", 80 if me else 25)
         if a in ("join", "login"):
             require(not u)
             key = secrets.token_urlsafe(32) if a == "join" else clean(d.get("key"), 100)
@@ -314,6 +330,7 @@ class Pilot:
                 self.run("delete from users where id=?", me)
                 self.run("delete from visits where visitor=?", digest(self.visitor))
                 self.cookies.append(cookie("visit", "", 0))
+            self.run("update users set helper=0,until_at=0 where id=?", me)
             self.run("delete from sessions where token=?", self.token)
             self.cookies.append(cookie("wn", "", 0))
             return
@@ -500,7 +517,13 @@ class Pilot:
                     me,
                 )
             )
-            self.run("insert into requests(sender,recipient) values(?,?)", me, p[0])
+            self.run(
+                "insert into requests(sender,recipient,topic,goal) values(?,?,?,?)",
+                me,
+                p[0],
+                topic,
+                goal,
+            )
             self.event("request")
         elif a in ("respond", "message", "block", "flag"):
             r = self.one(
@@ -621,9 +644,20 @@ class Pilot:
                 a + "d" if a == "approve" else "rejected",
                 i,
             )
-        elif a in ("resolve", "dismiss", "restore", "suspend"):
+        elif a in ("escalate", "resolve", "dismiss", "restore", "suspend"):
             case = self.one("select * from cases where id=? and status='open'", i)
             require(case and case["subject"] != self.uid and case["owner"] != self.uid)
+            if a == "escalate":
+                self.run("update cases set urgent=1 where id=?", i)
+                self.run(
+                    "insert into audit(actor,action,target) values(?,?,?)",
+                    self.u["alias"],
+                    a,
+                    target,
+                )
+                return
+            if case["urgent"]:
+                require(self.admin)
             if a in ("suspend", "restore"):
                 require(self.admin)
                 require(
@@ -663,6 +697,7 @@ class Pilot:
         stories = self.all(
             """select e.id,e.extra from entries e join users u on u.id=e.owner
         where e.kind='story' and e.topic=? and e.status='approved' and e.ai=1 and e.visibility='community' and u.suspended=0
+        and (e.parent is null or exists(select 1 from entries root join users a on root.owner=a.id where root.id=e.parent and root.status='approved' and root.topic=e.topic and a.suspended=0))
         and u.id not in (select peer from blocks where owner=? union select owner from blocks where peer=?)
         order by e.id desc limit 3""",
             topic,

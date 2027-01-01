@@ -1,24 +1,291 @@
 import unittest, tempfile, os, threading, json, http.client
 import server
+
+
 class PilotTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp=tempfile.TemporaryDirectory();server.DB=os.path.join(cls.tmp.name,'test.db');server.init();cls.http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);threading.Thread(target=cls.http.serve_forever,daemon=True).start()
+        cls.tmp = tempfile.TemporaryDirectory()
+        server.DB = os.path.join(cls.tmp.name, "test.db")
+        server.init()
+        cls.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        server.ORIGIN = "http://127.0.0.1:" + str(cls.http.server_port)
+        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+
     @classmethod
-    def tearDownClass(cls): cls.http.shutdown();cls.http.server_close();cls.tmp.cleanup()
-    def call(self,action,data=None,cookie=''):
-        c=http.client.HTTPConnection('127.0.0.1',self.http.server_port);h={'Cookie':cookie};b=None
-        if data is not None:h.update({'Content-Type':'application/json','X-Waynexora':'1'});b=json.dumps(data)
-        c.request('GET' if data is None else 'POST','/api/'+action,b,h);r=c.getresponse();out=json.loads(r.read());ck=r.getheader('Set-Cookie');status=r.status;c.close();return status,out,ck.split(';')[0] if ck else ''
-    def test_workflow(self):
-        self.assertEqual(self.call('join',{'adult':False})[0],400)
-        a=self.call('join',{'adult':True})[2];b=self.call('join',{'adult':True})[2];outsider=self.call('join',{'adult':True})[2]
-        e={'kind':'story','topic':'Self-doubt','title':'Test','body':'Synthetic test story','visibility':'community','consent':False}
-        self.assertEqual(self.call('entry',e,a)[0],400);e['consent']=True;self.assertEqual(self.call('entry',e,a)[0],200)
-        mine=self.call('state',cookie=a)[1]['mine'];eid=mine[0]['id'];self.assertEqual(self.call('state',cookie=b)[1]['entries'],[])
-        server.admin(['approve',str(eid)]);self.assertEqual(self.call('state',cookie=b)[1]['entries'][0]['id'],eid)
-        self.assertEqual(self.call('helper',{'topic':'Self-doubt','opt':True},b)[0],200);peer=self.call('state',cookie=a)[1]['peers'][0];self.assertNotIn(b[3:],peer['token']);self.call('request',{'token':peer['token']},a)
-        rid=self.call('state',cookie=b)[1]['requests'][0]['id'];self.assertEqual(self.call('message',{'id':rid,'body':'Test'},a)[0],403);self.call('respond',{'id':rid,'status':'accepted'},b)
-        self.assertEqual(self.call('message',{'id':rid,'body':'Test'},outsider)[0],403);self.assertEqual(self.call('message',{'id':rid,'body':'Test'},a)[0],200);self.assertEqual(self.call('state',cookie=b)[1]['requests'][0]['messages'][0]['body'],'Test')
-        self.call('vote',{'vote':'Yes','reason':''},a);self.call('vote',{'vote':'No','reason':''},a);self.assertEqual(self.call('state',cookie=a)[1]['vote'],'No');self.call('delete-account',{},a);self.assertEqual(self.call('state',cookie=b)[1]['entries'],[])
-if __name__=='__main__':unittest.main()
+    def tearDownClass(cls):
+        cls.http.shutdown()
+        cls.http.server_close()
+        cls.tmp.cleanup()
+
+    def call(self, action, data=None, cookie=""):
+        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
+        h = {"Cookie": cookie}
+        b = None
+        if data is not None:
+            h.update(
+                {
+                    "Content-Type": "application/json",
+                    "Origin": server.ORIGIN,
+                    "X-Waynexora": "1",
+                }
+            )
+            b = json.dumps(data)
+        c.request("GET" if data is None else "POST", "/api/" + action, b, h)
+        r = c.getresponse()
+        out = json.loads(r.read())
+        ck = r.getheader("Set-Cookie")
+        status = r.status
+        c.close()
+        return status, out, ck.split(";")[0] if ck else ""
+
+    def setUp(self):
+        server.limits.clear()
+        self.a, self.b, self.c, self.mod = [self.join() for _ in range(4)]
+        self.e = dict(
+            kind="story",
+            topic="College life",
+            goal="Just listen",
+            title="Test",
+            body="Synthetic",
+            helped="Practice",
+            unhelpful="Pressure",
+            lesson="Rest",
+            boundaries="Privacy",
+            visibility="community",
+            consent=True,
+            ai=True,
+            campus="Private campus",
+        )
+        self.pref = dict(topic="College life", goal="Just listen")
+        server.operator(["role", self.state(self.mod)["me"]["alias"], "admin"])
+
+    def join(self):
+        status, data, cookie = self.call("join", dict(adult=True))
+        self.assertEqual(status, 200, data)
+        self.key = data["key"]
+        return cookie
+
+    def post(self, cookie, a, code=200, **d):
+        status, out, _ = self.call(a, d, cookie)
+        self.assertEqual(status, code, (a, out))
+        return out
+
+    def state(self, cookie):
+        status, out, _ = self.call("state", cookie=cookie)
+        self.assertEqual(status, 200, out)
+        return out
+
+    def approve(self, i):
+        r = next(x for x in self.state(self.mod)["pending"] if x["id"] == i)
+        self.post(self.mod, "approve", id=i, revision=r["revision"])
+
+    def test_private_auth(self):
+        self.post("", "join", 400, adult=False)
+        self.post("", "entry", 403, **self.e)
+        self.post(self.a, "entry", 400, **(self.e | dict(consent=False)))
+        self.post(
+            self.a,
+            "entry",
+            **(self.e | dict(visibility="private", body="<script>alert(0)</script>"))
+        )
+        i = self.state(self.a)["mine"][0]["id"]
+        self.assertNotIn("<script>", json.dumps(self.state(self.mod)))
+        self.post(self.b, "delete-entry", 403, id=i)
+        self.post(self.b, "entry", 403, id=i, **self.e)
+        self.post(self.mod, "logout")
+        self.assertIsNone(self.state(self.mod)["me"])
+        self.post("", "login", 403, key="wrong")
+        self.assertEqual(self.call("login", {"key": self.key})[0], 200)
+
+    def test_csrf(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
+        c.request(
+            "POST",
+            "/api/logout",
+            "{}",
+            {
+                "Cookie": self.a,
+                "Origin": "https://invalid.example",
+                "Content-Type": "application/json",
+                "X-Waynexora": "1",
+            },
+        )
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+
+    def test_review(self):
+        self.post(self.a, "entry", **self.e)
+        i = self.state(self.a)["mine"][0]["id"]
+        self.assertFalse(any(e["id"] == i for e in self.state(self.b)["entries"]))
+        old = next(x for x in self.state(self.mod)["pending"] if x["id"] == i)
+        self.post(self.b, "approve", 403, id=i, revision=old["revision"])
+        self.post(self.a, "entry", id=i, **(self.e | dict(body="Changed")))
+        self.post(self.mod, "approve", 403, id=i, revision=old["revision"])
+        self.approve(i)
+        self.assertNotIn("Private campus", json.dumps(self.state(self.b)))
+        self.post(self.b, "react", id=i)
+        reply = dict(
+            kind="reply",
+            title="Reply",
+            body="Synthetic",
+            parent=i,
+            visibility="community",
+            consent=True,
+            **self.pref
+        )
+        self.post(self.b, "entry", 403, **reply)
+        self.post(self.b, "group", join=True, topic="College life")
+        self.post(self.b, "entry", **reply)
+        self.post(self.b, "report", id=i, reason="Concern")
+        self.assertFalse(any(e["id"] == i for e in self.state(self.c)["entries"]))
+        self.post(self.mod, "reject", id=i, revision=old["revision"], code=403)
+        self.post(self.a, "delete-account", confirm=True)
+        self.assertEqual(self.state(self.b)["mine"], [])
+
+    def test_guide(self):
+        from unittest.mock import patch, MagicMock
+
+        self.post(self.a, "entry", **self.e)
+        i = self.state(self.a)["mine"][0]["id"]
+        d = dict(body="Private reflection", **self.pref)
+        with patch.dict(os.environ, OPENAI_API_KEY="fake"), patch.object(
+            server, "urlopen"
+        ) as model:
+            self.assertFalse(self.post(self.b, "guide", **d)["stories"])
+            self.approve(i)
+            self.assertFalse(self.post(self.b, "guide", **d)["model"])
+            model.assert_not_called()
+            model.return_value.__enter__.return_value.read.return_value = (
+                b'{"choices":[{"message":{"content":"1"}}]}'
+            )
+            self.assertTrue(self.post(self.b, "guide", consent=True, **d)["model"])
+            payload = model.call_args.args[0].data
+            self.assertIn(b"Practice", payload)
+            self.assertNotIn(b"Private", payload)
+            self.assertTrue(
+                self.post(self.b, "guide", body="immediate danger", **self.pref)[
+                    "urgent"
+                ]
+            )
+        self.post(self.a, "delete-account", confirm=True)
+
+    def connect(self):
+        self.post(self.b, "helper", 403, opt=True, **self.pref)
+        self.post(
+            self.b,
+            "helper",
+            opt=True,
+            training=True,
+            answer="Ask what would help",
+            **self.pref
+        )
+        alias = self.state(self.b)["me"]["alias"]
+        self.post(
+            self.a,
+            "request",
+            403,
+            alias=alias,
+            goal="Practical steps",
+            topic="College life",
+        )
+        self.post(self.a, "request", alias=alias, **self.pref)
+        i = self.state(self.b)["requests"][0]["id"]
+        self.post(self.a, "message", 403, id=i, body="Early")
+        self.post(self.a, "respond", 403, id=i, status="accepted")
+        self.post(self.b, "respond", id=i, status="accepted")
+        self.post(self.c, "message", 403, id=i, body="Other")
+        self.post(self.a, "message", id=i, body="Synthetic chat")
+        self.assertNotIn("Synthetic chat", json.dumps(self.state(self.c)))
+        return i
+
+    def test_chat(self):
+        i = self.connect()
+        mid = self.state(self.b)["requests"][0]["messages"][0]["id"]
+        self.post(self.b, "flag", id=i, message=mid, reason="Concern")
+        self.post(self.b, "block", id=i)
+        self.post(self.a, "message", 403, id=i, body="Blocked")
+        case = next(
+            x
+            for x in self.state(self.mod)["reports"]
+            if x["evidence"] == "Synthetic chat"
+        )
+        self.post(self.mod, "suspend", id=case["id"])
+        self.post(self.a, "entry", 403, **self.e)
+        self.post(self.a, "appeal", reason="Review please")
+        appeal = next(
+            x for x in self.state(self.mod)["reports"] if x["kind"] == "appeal"
+        )
+        self.post(self.mod, "restore", id=appeal["id"])
+        self.assertFalse(self.state(self.a)["me"]["suspended"])
+        self.post(self.a, "delete-account", confirm=True)
+
+    def test_withdraw(self):
+        i = self.connect()
+        for _ in range(14):
+            self.post(self.a, "message", id=i, body="Test")
+        self.post(self.a, "message", 400, id=i, body="Limited")
+        self.post(self.a, "respond", id=i, status="closed")
+        self.post(self.b, "message", 403, id=i, body="Closed")
+        self.post(self.a, "delete-account", confirm=True)
+        with server.db() as c:
+            self.assertFalse(
+                c.execute("select 1 from messages where request_id=?", (i,)).fetchone()
+            )
+        c.close()
+
+    def test_metrics(self):
+        for v in ["Yes", "No"]:
+            self.post(
+                self.a,
+                "vote",
+                vote=v,
+                helpful="Yes",
+                again="Skip",
+                actions="Skip",
+                reason="Synthetic reason",
+            )
+        self.assertEqual(self.state(self.a)["vote"]["vote"], "No")
+        self.assertNotIn("metrics", self.state(self.a))
+        totals = self.state(self.mod)["metrics"]
+        self.assertNotIn("Synthetic reason", str(totals))
+        self.assertNotIn("vote / No", totals)
+        self.assertNotIn(1, totals.values())
+
+    def test_role_and_escalation(self):
+        alias = self.state(self.c)["me"]["alias"]
+        server.operator(["role", alias, "moderator"])
+        self.assertNotIn("metrics", self.state(self.c))
+        self.post(self.c, "resource", 403, show=False)
+        self.post(self.a, "entry", **(self.e | dict(body="immediate danger")))
+        i = self.state(self.a)["mine"][0]["id"]
+        item = next(x for x in self.state(self.c)["pending"] if x["id"] == i)
+        self.assertTrue(item["urgent"])
+        self.post(self.c, "approve", 403, id=i, revision=item["revision"])
+        self.post(self.c, "reject", id=i, revision=item["revision"])
+        self.post(self.a, "appeal", reason="Another review")
+        case = next(
+            x
+            for x in self.state(self.c)["reports"]
+            if x["kind"] == "appeal" and x["alias"] == self.state(self.a)["me"]["alias"]
+        )
+        self.post(self.c, "escalate", id=case["id"])
+        self.post(self.c, "resolve", 403, id=case["id"])
+        self.post(self.mod, "resolve", id=case["id"])
+        self.post(self.a, "delete-account", confirm=True)
+
+    def test_backup(self):
+        from pathlib import Path
+        from contextlib import redirect_stdout, closing
+        import io, sqlite3
+
+        server.init()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            server.operator(["backup"])
+        path = Path(buf.getvalue().strip())
+        with closing(sqlite3.connect(path)) as copy:
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 2)
+            self.assertEqual(copy.execute("pragma integrity_check").fetchone()[0], "ok")
+            self.assertFalse(copy.execute("pragma foreign_key_check").fetchall())
+            self.assertTrue(copy.execute("select count(*) from users").fetchone()[0])

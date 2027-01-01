@@ -104,7 +104,7 @@ const title = (t, p = "") => "<h1>" + t + "</h1><p>" + p + "</p>";
 const privacy =
   "Leave out names, contact details, links and anything that could identify someone.";
 const help = () =>
-  '<aside>In immediate danger in India? Call <a href="tel:112">112</a>.' +
+  '<aside aria-label="Urgent help">In immediate danger in India? Call <a href="tel:112">112</a>.' +
   (S.line
     ? ' For mental health support, call Tele-MANAS at <a href="tel:14416">14416</a>.'
     : "") +
@@ -204,7 +204,7 @@ function writer() {
               ["private", "community"],
               e.visibility,
             )) +
-        "<p>Review your words before submitting. Community posts go to moderators first. Editing a post removes it from view until reviewed again.</p>" +
+        "<p>Review your words before submitting. Deleting a discussion also deletes its replies. Community posts go to moderators first. Editing a post removes it from view until reviewed again.</p>" +
         check(
           "I agree to share this with the community under my alias. Required for community posts only.",
           "consent",
@@ -303,7 +303,7 @@ function screen() {
       return (
         title(
           "How it works",
-          "Create a private space with a generated alias. Write privately or send a post for review. Choose a topic and the kind of support you want. A peer must accept before either of you can send messages.",
+          "Create a private space with a generated alias. Write privately or send a post for review. Choose a topic and the kind of support you want. A peer must accept before either of you can send messages. This adult pilot is for testing with fictional details. It is not a clinical or emergency service.",
         ) + b("Get started", "write", "primary")
       );
     case "privacy":
@@ -389,6 +389,7 @@ function go(to) {
     next = to;
     to = "join";
   }
+  if (to !== "key" && result?.key) result = null;
   page = to;
   render();
   main.focus({ preventScroll: true });
@@ -400,6 +401,10 @@ async function load(to) {
 }
 async function send(a, d) {
   let r = await api(a, d);
+  if (a === "guide") {
+    topic = d.topic;
+    goal = d.goal;
+  }
   if (["logout", "delete-account"].includes(a)) {
     query = "";
     edit = {};
@@ -419,12 +424,11 @@ async function send(a, d) {
       guide: "guide",
     }[a] || page,
   );
-  if (r.urgent) {
+  if (r.urgent && a !== "guide" && a !== "message" && a !== "flag") {
     notice(r.held ? "Message not sent. Please use urgent help." : "");
     main.insertAdjacentHTML("afterbegin", help());
-  } else if (
-    !["join", "login", "logout", "guide", "delete-account"].includes(a)
-  )
+  } else if (r.held) notice("Message not sent. See urgent help below.");
+  else if (!["join", "login", "logout", "guide", "delete-account"].includes(a))
     notice("Saved.");
 }
 document.addEventListener("click", async (ev) => {
@@ -441,7 +445,10 @@ document.addEventListener("click", async (ev) => {
       edit = S.mine.find((x) => x.id === id);
       return go("write");
     }
-    if (a === "write") edit = {};
+    if (a === "write") {
+      edit = {};
+      if (!S.me) next = "write";
+    }
     if (a === "logout") return await send(a, {});
     if (a.startsWith("delete-")) {
       if (confirm("Permanently delete this and associated data?"))
@@ -461,6 +468,18 @@ document.addEventListener("submit", async (ev) => {
     d = Object.fromEntries(new FormData(f));
   for (let c of f.querySelectorAll("[type=checkbox]")) d[c.name] = c.checked;
   if (f.dataset.id) d.id = Number(f.dataset.id);
+  if (
+    a === "entry" &&
+    d.kind !== "reply" &&
+    edit.kind !== "reply" &&
+    d.visibility === "private" &&
+    (d.ai || d.consent)
+  ) {
+    notice(
+      "Choose community to share, or clear the permissions to save privately.",
+    );
+    return;
+  }
   if (
     a === "entry" &&
     (d.visibility === "community" || edit.kind === "reply") &&
@@ -491,7 +510,7 @@ document.addEventListener("submit", async (ev) => {
       topic = d.topic;
       goal = d.goal || goal;
       query = d.query || "";
-      return go(page);
+      return await load(page);
     }
     await send(a, d);
   } catch (e) {
@@ -500,9 +519,12 @@ document.addEventListener("submit", async (ev) => {
     submit.disabled = false;
   }
 });
-load("home").catch(() =>
-  notice("Unable to load your space. Refresh to try again."),
-);
+api("state")
+  .then((s) => {
+    S = s;
+    render();
+  })
+  .catch(() => notice("Unable to load your space. Refresh to try again."));
 function account() {
   return (
     "<article>" +
@@ -529,7 +551,7 @@ const search = () =>
       field("Search posts", "query", query, 100, false),
     "Search",
   );
-const empty = (t) => "<aside>" + t + "</aside>";
+const empty = (t) => "<article>" + t + "</article>";
 function post(e) {
   const actions = e.sample
     ? ""
@@ -605,7 +627,7 @@ function more() {
       return (
         title(
           "Find a peer",
-          "Matches share both your topic and support preference. Peers list themselves for one hour. They may not reply. Private notes are never sent.",
+          "Matches share both your topic and support preference. Peers list themselves for one hour. They may not reply. Private notes are never sent. A declined or closed connection cannot reopen.",
         ) +
         form("filter", prefs(), "Find matches") +
         (list
@@ -665,6 +687,10 @@ function more() {
               esc(r.alias) +
               "</h2><p>" +
               esc(r.status) +
+              " · " +
+              esc(r.topic) +
+              " · " +
+              esc(r.goal) +
               "</p>" +
               (r.status === "pending"
                 ? r.outgoing
@@ -800,7 +826,12 @@ function more() {
               "<br>" +
               esc(c.evidence) +
               "</p>" +
-              b("Resolve", "resolve", "outline", c.id) +
+              (!c.urgent
+                ? b("Escalate to admin", "escalate", "outline", c.id)
+                : "") +
+              (!c.urgent || S.metrics
+                ? b("Resolve", "resolve", "outline", c.id)
+                : "Admin review required") +
               (S.metrics
                 ? b("Suspend", "suspend", "quiet", c.id) +
                   b("Restore", "restore", "quiet", c.id)
@@ -854,7 +885,7 @@ async function special(a, id) {
     edit = {
       kind: a === "post" ? "problem" : a,
       parent: id || null,
-      visibility: "community",
+      visibility: a === "story" ? "private" : "community",
       topic,
     };
     go("write");
@@ -866,7 +897,22 @@ async function special(a, id) {
   }
   if (a === "group") return act(a, { topic, join: !S.groups.includes(topic) });
   if (a === "stop") return act("helper", { topic, goal, opt: false });
-  if (a === "request") return act(a, S.peers[id]);
+  if (a === "request") {
+    let peer = S.peers[id];
+    if (
+      !confirm(
+        "Share your alias and request support for " +
+          peer.topic +
+          " (" +
+          peer.goal +
+          ") from " +
+          peer.alias +
+          "?",
+      )
+    )
+      return true;
+    return act(a, peer);
+  }
   if (["accepted", "declined", "closed"].includes(a)) {
     if (a !== "accepted" && !confirm("End this connection permanently?"))
       return true;
@@ -893,7 +939,9 @@ async function special(a, id) {
       id,
       revision: S.pending.find((e) => e.id === id).revision,
     });
-  if (["block", "suspend", "restore", "resolve", "react"].includes(a)) {
+  if (
+    ["block", "suspend", "restore", "resolve", "react", "escalate"].includes(a)
+  ) {
     if (a !== "react" && !confirm("Confirm " + a + "?")) return true;
     return act(a, { id });
   }
