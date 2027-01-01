@@ -160,7 +160,24 @@ const fs = require("node:fs"),
     const alias = await p.locator("main > p").first().textContent();
     execFileSync("python", ["server.py", "role", alias, "admin"], { env });
     await p.reload();
+    await p.waitForSelector("canvas");
+    await click("Sign in");
+    await p.fill("[name=alias]", alias);
+    await p.fill("[name=password]", "new synthetic passphrase");
+    const fresh = execFileSync(
+      "python",
+      [
+        "-c",
+        "import pyotp,sys,time;print(pyotp.TOTP(sys.stdin.read()).at(time.time()+30))",
+      ],
+      { input: seed, env },
+    )
+      .toString()
+      .trim();
+    await p.fill("[name=otp]", fresh);
+    await click("Continue");
     await click("Review");
+    await p.waitForSelector("text=Review queue");
     await check("admin");
     assert.deepEqual(errors, []);
     console.log("Browser scenarios passed");

@@ -4,17 +4,20 @@ A local student peer support pilot for adults. Use fictional details only. No li
 
 ## Run on Windows
 
+Read the [security review and operator checklist](SECURITY.md) before running. This dependency lock targets 64-bit CPython 3.13 on Windows. The first run upgrades schema 4 to 5. Save a verified backup before upgrading. Existing sessions receive an idle clock at migration and keep their original absolute expiration.
+
 Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
 
 ```powershell
 Set-Location D:\Waynexora
 python -m venv .venv
 $env:Path = "$PWD\.venv\Scripts;" + $env:Path
-python -m pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.txt
+python -m pip check
 python server.py
 ```
 
-Open http://127.0.0.1:8000 using this exact host. Stop with Ctrl+C. On subsequent runs use .\.venv\Scripts\python.exe server.py or run the Path command above first. Use a second browser profile for another student. Sessions last eight hours. Sign out on shared devices and close all tabs.
+Open http://127.0.0.1:8000 using this exact host. Stop with Ctrl+C. On subsequent runs use .\.venv\Scripts\python.exe server.py or run the Path command above first. Use a second browser profile for another student. Sessions expire after eight hours at most. Inactivity ends member sessions after 30 minutes and staff sessions after 15. Merely watching live updates does not count as activity. Sign out on shared devices and close all tabs.
 
 ## Sign-in and recovery
 
@@ -39,13 +42,14 @@ Configure a separate offline recovery key once per database. After setup the ser
 
 ## Operator workflow
 
-Create a separate test account, copy its full alias from My space and replace the example below. Only trusted machine operators should have filesystem access. Enroll the operator account in two-step sign-in. Refresh the browser after a role change.
+Create a separate test account, copy its full alias from My space and replace the example below. Only trusted machine operators should have filesystem access. Enroll the operator account in two-step sign-in. The operator command requires completed two-step enrollment for staff roles. A role change ends all sessions for that account. Sign in again with a fresh authenticator code.
 
 ```powershell
 python server.py role "Peer EXAMPLE" moderator
 python server.py role "Peer EXAMPLE" admin
 python server.py role "Peer EXAMPLE" member
 python server.py metrics
+python server.py security-status
 python server.py backup  # portable after setup
 python server.py local-backup  # Windows-bound
 # Local-only example. Use an actual snapshot name and a new, unused destination.
@@ -61,11 +65,11 @@ If danger is immediate, direct the person to local emergency services. In India 
 - [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) encrypts the full database, including messages, posts, accounts, analytics and audit data. Each database uses its own random 32-byte key. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the separate .key file, authenticator seeds and local-only backups under the running Windows account. These protections do not isolate data from code running as that account. Only .dpapi.bak restoration requires the source profile. Private entries are excluded from shared feeds, moderator views and model input. Device administrators can read the database. Messages are not end-to-end encrypted. No routine HTTP request logs, remote analytics, fonts or CDNs. Use encrypted storage and restrict file access.
 - Credential and session values are random and stored as hashes. State changes require JSON, the custom header and exact Origin. Signed-in writes also require a session-bound header. Cookies use HttpOnly and SameSite Strict. Review [OWASP session](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and [CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) guidance before replacing this local service. Database-backed quotas cover messaging, requests, posts, reports and guide requests across restarts. The extra process-wide limits still reset on restart.
 - New installs create waynexora.db and waynexora.db.key together. Keep both under the same Windows profile. A missing key blocks startup. Never delete or regenerate the key to troubleshoot. A portable .wnx snapshot and its external recovery file can restore access even after loss of the original host.
-- **Upgrade from plaintext v3**. Stop all processes using the database. Run `python server.py migrate-encryption` once with the same Windows account and WAYNEXORA_DB setting. The command rejects SQLite sidecars and existing key files, saves a DPAPI snapshot, checks an encrypted export against every table and replaces the original only after verification. It then applies migration4.sql. Startup will never silently open a legacy plaintext database. If interrupted, preserve the database, key, protected snapshot and staging files. Restore to a fresh path and inspect it before switching. Historical plaintext disk blocks, cloud copies and volume snapshots can survive replacement. Use volume encryption and a reviewed disposal policy.
+- **Upgrade from plaintext v3**. Stop all processes using the database. Run `python server.py migrate-encryption` once with the same Windows account and WAYNEXORA_DB setting. The command rejects SQLite sidecars and existing key files, saves a DPAPI snapshot, checks an encrypted export against every table and replaces the original only after verification. It then applies migration4.sql and migration5.sql. Startup will never silently open a legacy plaintext database. If interrupted, preserve the database, key, protected snapshot and staging files. Restore to a fresh path and inspect it before switching. Historical plaintext disk blocks, cloud copies and volume snapshots can survive replacement. Use volume encryption and a reviewed disposal policy.
 - To restore a .dpapi.bak, run the command above with a fresh destination. Set $env:WAYNEXORA_DB to the restored path before running the server. Old protected backups are imported through memory into an encrypted file. Verify content and reconcile removals before allowing access. The SQLite journal must stay in DELETE mode for online backups.
 - The local-backup command encrypts an online SQLite snapshot beside the database. The restore command checks integrity and foreign keys, clears sessions and listings, and refuses to overwrite any existing file. Prior snapshots can revive old credentials or removed records. Reconcile those changes before returning to service. Protect or move backups off the development device. My space → Delete account removes the active account, its content, votes, sessions, events and related conversations by cascade. Old backups, independently written replies elsewhere, pseudonymous audit records and visit counts can remain. No secure physical erasure guarantee. Pilot policy requires operator deletion of snapshots within 30 days and all remaining test data within 30 days of pilot end. Startup and hourly maintenance clear expired sessions, stale enrollments, old throttling counters, 30-day security history and visits, plus messages in chats closed for at least 30 days. Manual archives, off-device copies and final pilot purge remain operator duties.
 - The 30-day browser cookie estimates unique visits. The dashboard counts distinct accounts reaching each step independently, including ever reporting helpful feedback. Return means an active day at least seven UTC calendar days after onboarding. These are reach counts with different denominators, not a sequential conversion rate. Counts below five are suppressed or omitted. No free text or aliases go into exports. Small-cell rules alone cannot prevent inference across repeated exports. Restrict access.
-- Optional third party is OpenAI via [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create). Leave OPENAI_API_KEY unset unless authorized for costs and processing. With a key and explicit per-use consent, the server sends topic, goal, up to three authorized excerpts with IDs and fixed prompts. Only an index into three reviewed questions is accepted. Invalid output or timeout falls back locally. store=false does not guarantee zero provider retention. Review contractual terms and data handling first. No live provider request is required for testing.
+- Optional third party is OpenAI via [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create). Keep WAYNEXORA_ALLOW_AI=0 and OPENAI_API_KEY unset unless authorized for costs and processing. With WAYNEXORA_ALLOW_AI=1, a key and explicit per-use consent, the server sends topic, goal, up to three authorized excerpts with IDs and fixed prompts. Only an index into three reviewed questions is accepted. Invalid output or timeout falls back locally. store=false does not guarantee zero provider retention. Review contractual terms and data handling first. No live provider request is required for testing.
 
 ## Verification
 

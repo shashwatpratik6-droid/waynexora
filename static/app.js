@@ -278,7 +278,9 @@ function security() {
         me.sessions +
         " active session" +
         (me.sessions === 1 ? "" : "s") +
-        ". Security changes close your other sessions. Use a fresh authenticator code for each change.",
+        ". Inactive sessions close after " +
+        (me.role === "member" ? "30" : "15") +
+        " minutes. Security changes close your other sessions. Use a fresh authenticator code for each change.",
     ) +
     (me.legacy
       ? empty(
@@ -477,7 +479,40 @@ function chat() {
     help()
   );
 }
-window.addEventListener("pagehide", closeEvents);
+// Only explicit interaction refreshes the server-side idle clock.
+let lastActivity = 0;
+async function recordActivity(event) {
+  if (
+    !event.isTrusted ||
+    !S?.me ||
+    document.hidden ||
+    Date.now() - lastActivity < 60000
+  )
+    return;
+  lastActivity = Date.now();
+  const account = S;
+  try {
+    await api("activity", {});
+  } catch {
+    if (S !== account) return;
+    try {
+      const current = await api("state");
+      if (S === account && current.binding !== account.binding)
+        location.reload();
+    } catch {
+      notice("Connection lost. Check your session before saving.");
+    }
+  }
+}
+for (const type of ["pointerdown", "keydown", "wheel"])
+  document.addEventListener(type, recordActivity, { passive: true });
+window.addEventListener("pagehide", () => {
+  closeEvents();
+  main.replaceChildren();
+  result = null;
+  edit = {};
+  S = null;
+});
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
@@ -717,6 +752,10 @@ async function api(a, d) {
 }
 function go(to) {
   notice();
+  if (to !== "review") {
+    for (const field of ["pending", "reports", "metrics", "audit"])
+      delete S[field];
+  }
   if (
     !S.me &&
     ![
@@ -745,7 +784,18 @@ function go(to) {
   window.scrollTo(0, 0);
 }
 async function load(to) {
-  S = await api("state");
+  const updated = await api("state");
+  S = updated;
+  if (
+    to === "review" &&
+    updated.me?.mfa &&
+    !updated.me.suspended &&
+    updated.me.role !== "member"
+  ) {
+    const review = await api("review", {});
+    if (S !== updated) return;
+    Object.assign(updated, review);
+  } else if (to === "review") to = "mine";
   go(to);
 }
 async function send(a, d) {
@@ -842,6 +892,7 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     if (a === "posts") return await fetchPosts(id || null, el);
+    if (a === "review") return await load("review");
     if (await special(a, id)) return;
     go(a);
   } catch (e) {
@@ -1141,7 +1192,7 @@ function more() {
                   "Let OpenAI select a question using my topic, goal and consented story excerpts.",
                   "consent",
                 )
-              : "<p>Local guide only. No AI key configured.</p>"),
+              : "<p>Local guide only. External AI is disabled.</p>"),
           "Reflect",
         ) +
         "<p>Consider speaking with a qualified counsellor if you need more support.</p>" +
@@ -1214,8 +1265,9 @@ function more() {
                 ? b("Resolve", "resolve", "outline", c.id)
                 : "Admin review required") +
               (S.metrics
-                ? b("Suspend", "suspend", "quiet", c.id) +
-                  b("Restore", "restore", "quiet", c.id)
+                ? c.kind === "appeal"
+                  ? b("Restore", "restore", "quiet", c.id)
+                  : b("Suspend", "suspend", "quiet", c.id)
                 : "") +
               "</article>",
           )

@@ -1,5 +1,5 @@
 import unittest, tempfile, os, threading, json, http.client
-import server, pyotp
+import server, pyotp, time
 from contextlib import closing
 
 PASS = "autumn over synthetic trees"
@@ -9,8 +9,8 @@ class PilotTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        server.DB = os.path.join(cls.tmp.name, "test.db")
-        server.init()
+        cls.addClassCleanup(setattr, server, "DB", server.DB)
+        cls.addClassCleanup(setattr, server, "ORIGIN", server.ORIGIN)
         cls.http = server.local_server(0)
         server.ORIGIN = "http://127.0.0.1:" + str(cls.http.effective_port)
         threading.Thread(target=cls.http.run, daemon=True).start()
@@ -49,8 +49,8 @@ class PilotTest(unittest.TestCase):
     def setUp(self):
         server.limits.clear()
         self.codes = {}
-        with closing(server.db()) as c, c:
-            c.execute("delete from attempts")
+        server.DB = os.path.join(self.tmp.name, self._testMethodName + ".db")
+        server.init()
         self.a, self.b, self.c, self.mod = [self.join() for _ in range(4)]
         self.e = dict(
             kind="story",
@@ -68,8 +68,7 @@ class PilotTest(unittest.TestCase):
             campus="Private campus",
         )
         self.pref = dict(topic="College life", goal="Just listen")
-        self.mod = self.enable(self.mod)
-        server.operator(["role", self.state(self.mod)["me"]["alias"], "admin"])
+        self.mod = self.promote(self.mod, "admin")
 
     def join(self):
         status, data, cookie = self.call("join", dict(adult=True, password=PASS))
@@ -77,8 +76,25 @@ class PilotTest(unittest.TestCase):
         self.codes[cookie] = data["recovery"]
         return cookie
 
+    def sign_in(self, alias, otp=None):
+        status, data, token = self.call(
+            "login", dict(alias=alias, password=PASS, otp=otp)
+        )
+        self.assertEqual(status, 200, data)
+        return token
+
+    def promote(self, cookie, role):
+        alias = self.state(cookie)["me"]["alias"]
+        with self.assertRaises(SystemExit):
+            server.operator(["role", alias, role])
+        token = self.enable(cookie)
+        server.operator(["role", alias, role])
+        self.assertIsNone(self.state(token)["me"])
+        return self.sign_in(alias, pyotp.TOTP(self.seed).at(time.time() + 30))
+
     def enable(self, cookie):
         seed = self.post(cookie, "enroll", current=PASS)["seed"]
+        self.seed = seed
         code = pyotp.TOTP(seed).now()
         status, out, session = self.call("activate", {"otp": code}, cookie)
         self.assertEqual(status, 200, out)
@@ -96,7 +112,7 @@ class PilotTest(unittest.TestCase):
         return out
 
     def approve(self, i):
-        r = next(x for x in self.state(self.mod)["pending"] if x["id"] == i)
+        r = next(x for x in self.post(self.mod, "review")["pending"] if x["id"] == i)
         self.post(self.mod, "approve", id=i, revision=r["revision"])
 
     def test_private_auth(self):
@@ -147,7 +163,7 @@ class PilotTest(unittest.TestCase):
                 for e in self.post(self.b, "feed", topic="College life")["items"]
             )
         )
-        old = next(x for x in self.state(self.mod)["pending"] if x["id"] == i)
+        old = next(x for x in self.post(self.mod, "review")["pending"] if x["id"] == i)
         self.post(self.b, "approve", 403, id=i, revision=old["revision"])
         self.post(self.a, "entry", id=i, **(self.e | dict(body="Changed")))
         self.post(self.mod, "approve", 403, id=i, revision=old["revision"])
@@ -183,9 +199,9 @@ class PilotTest(unittest.TestCase):
         self.post(self.a, "entry", **self.e)
         i = self.state(self.a)["mine"][0]["id"]
         d = dict(body="Private reflection", **self.pref)
-        with patch.dict(os.environ, OPENAI_API_KEY="fake"), patch.object(
-            server, "urlopen"
-        ) as model:
+        with patch.dict(
+            os.environ, OPENAI_API_KEY="fake", WAYNEXORA_ALLOW_AI="1"
+        ), patch.object(server, "urlopen") as model:
             self.assertFalse(self.post(self.b, "guide", **d)["stories"])
             self.approve(i)
             self.assertFalse(self.post(self.b, "guide", **d)["model"])
@@ -241,16 +257,22 @@ class PilotTest(unittest.TestCase):
         self.post(self.a, "message", 403, id=i, body="Blocked")
         case = next(
             x
-            for x in self.state(self.mod)["reports"]
+            for x in self.post(self.mod, "review")["reports"]
             if x["evidence"] == "Synthetic chat"
         )
+        name = self.state(self.a)["me"]["alias"]
+        self.post(self.mod, "restore", 403, id=case["id"])
         self.post(self.mod, "suspend", id=case["id"])
+        self.assertIsNone(self.state(self.a)["me"])
+        self.a = self.sign_in(name)
         self.post(self.a, "entry", 403, **self.e)
         self.post(self.a, "appeal", reason="Review please")
         appeal = next(
-            x for x in self.state(self.mod)["reports"] if x["kind"] == "appeal"
+            x for x in self.post(self.mod, "review")["reports"] if x["kind"] == "appeal"
         )
         self.post(self.mod, "restore", id=appeal["id"])
+        self.assertIsNone(self.state(self.a)["me"])
+        self.a = self.sign_in(name)
         self.assertFalse(self.state(self.a)["me"]["suspended"])
         self.post(self.a, "delete-account", confirm=True, current=PASS)
 
@@ -258,7 +280,7 @@ class PilotTest(unittest.TestCase):
         i = self.connect()
         for _ in range(14):
             self.post(self.a, "message", id=i, body="Test")
-        self.post(self.a, "message", 400, id=i, body="Limited")
+        self.post(self.a, "message", 429, id=i, body="Limited")
         self.post(self.a, "respond", id=i, status="closed")
         self.post(self.b, "message", 403, id=i, body="Closed")
         self.post(self.a, "delete-account", confirm=True, current=PASS)
@@ -281,28 +303,27 @@ class PilotTest(unittest.TestCase):
             )
         self.assertEqual(self.state(self.a)["vote"]["vote"], "No")
         self.assertNotIn("metrics", self.state(self.a))
-        totals = self.state(self.mod)["metrics"]
+        totals = self.post(self.mod, "review")["metrics"]
         self.assertNotIn("Synthetic reason", str(totals))
         self.assertNotIn("vote / No", totals)
         self.assertNotIn(1, totals.values())
 
     def test_role_and_escalation(self):
         alias = self.state(self.c)["me"]["alias"]
-        server.operator(["role", alias, "moderator"])
+        self.c = self.promote(self.c, "moderator")
         self.assertNotIn("pending", self.state(self.c))
-        self.c = self.enable(self.c)
-        self.assertNotIn("metrics", self.state(self.c))
+        self.assertNotIn("metrics", self.post(self.c, "review"))
         self.post(self.c, "resource", 403, show=False)
         self.post(self.a, "entry", **(self.e | dict(body="immediate danger")))
         i = self.state(self.a)["mine"][0]["id"]
-        item = next(x for x in self.state(self.c)["pending"] if x["id"] == i)
+        item = next(x for x in self.post(self.c, "review")["pending"] if x["id"] == i)
         self.assertTrue(item["urgent"])
         self.post(self.c, "approve", 403, id=i, revision=item["revision"])
         self.post(self.c, "reject", id=i, revision=item["revision"])
         self.post(self.a, "appeal", reason="Another review")
         case = next(
             x
-            for x in self.state(self.c)["reports"]
+            for x in self.post(self.c, "review")["reports"]
             if x["kind"] == "appeal" and x["alias"] == self.state(self.a)["me"]["alias"]
         )
         self.post(self.c, "escalate", id=case["id"])
@@ -331,7 +352,7 @@ class PilotTest(unittest.TestCase):
             self.assertFalse(
                 copy.execute("select count(*) from sessions").fetchone()[0]
             )
-            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 4)
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 5)
             self.assertEqual(copy.execute("pragma integrity_check").fetchone()[0], "ok")
             self.assertFalse(copy.execute("pragma foreign_key_check").fetchall())
             self.assertTrue(copy.execute("select count(*) from users").fetchone()[0])
@@ -369,6 +390,7 @@ class PilotTest(unittest.TestCase):
     def test_authenticator(self):
         name = self.state(self.a)["me"]["alias"]
         seed = self.post(self.a, "enroll", current=PASS)["seed"]
+        self.seed = seed
         code = pyotp.TOTP(seed).now()
         self.post(self.a, "activate", 403, otp="abc")
         status, _, session = self.call("activate", dict(otp=code), self.a)
@@ -471,3 +493,67 @@ class PilotTest(unittest.TestCase):
         )
         self.post(self.a, "delete-entry", id=root)
         self.post(self.b, "feed", 403, parent=root, topic="Career")
+
+    def test_session_boundaries(self):
+        self.post(self.a, "review", 403)
+        self.assertNotIn("reports", self.state(self.mod))
+        self.assertIn("reports", self.post(self.mod, "review"))
+        self.post(self.mod, "entry", **self.e)
+        own = self.state(self.mod)["mine"][0]["id"]
+        self.assertFalse(
+            any(r["id"] == own for r in self.post(self.mod, "review")["pending"])
+        )
+        with closing(server.db()) as c, c:
+            for ck in (self.a, self.mod):
+                c.execute(
+                    "update session_activity set touched=unixepoch()-1000 where token=?",
+                    (server.digest(ck.split("=")[1]),),
+                )
+        self.assertIsNone(self.state(self.mod)["me"])
+        self.assertTrue(self.state(self.a)["me"])
+        with closing(server.db()) as c, c:
+            c.execute(
+                "update session_activity set touched=unixepoch()-1801 where token=?",
+                (server.digest(self.a.split("=")[1]),),
+            )
+        self.post(self.a, "activity", 403)
+        self.assertIsNone(self.state(self.a)["me"])
+
+    def test_blocked_threads(self):
+        rid = self.connect()
+        self.post(self.a, "entry", **self.e)
+        i = self.state(self.a)["mine"][0]["id"]
+        self.approve(i)
+        self.post(self.b, "group", topic=self.e["topic"], join=True)
+        self.post(self.b, "block", id=rid)
+        self.post(self.b, "entry", 403, **(self.e | dict(kind="reply", parent=i)))
+        self.assertNotIn(
+            i,
+            [
+                x["id"]
+                for x in self.post(self.b, "feed", topic=self.e["topic"])["items"]
+            ],
+        )
+
+    def test_local_guide_default(self):
+        from unittest.mock import patch
+
+        with patch.dict(
+            os.environ, OPENAI_API_KEY="test", WAYNEXORA_ALLOW_AI=""
+        ), patch.object(server, "urlopen") as client:
+            self.assertFalse(self.state(self.a)["ai"])
+            self.post(self.a, "guide", **self.pref, body="Synthetic", consent=True)
+            client.assert_not_called()
+
+    def test_daily_counters_and_expiry(self):
+        self.post(self.a, "review", 403)
+        self.post(
+            "", "login", 403, alias="Synthetic alias", password="Wrong credential"
+        )
+        with closing(server.db()) as c, c:
+            counts = dict(c.execute("select category,total from security_counts"))
+            self.assertIn("authentication_denied", counts)
+            self.assertIn("access_denied", counts)
+            c.execute("update security_counts set day=date('now','-31 days')")
+            server.cleanup(c)
+            self.assertFalse(c.execute("select 1 from security_counts").fetchone())

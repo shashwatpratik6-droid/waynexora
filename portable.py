@@ -78,7 +78,7 @@ def setup(db, path):
 def check_db(c):
     vault.verify(c)
     version = c.execute("pragma user_version").fetchone()[0]
-    if version not in (2, 3, 4):
+    if version not in (2, 3, 4, 5):
         raise ValueError("Unsupported schema")
     c.execute("select id,alias from users limit 0")
     return version

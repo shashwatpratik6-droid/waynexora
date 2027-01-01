@@ -79,7 +79,22 @@ def safe(v, n=1000):
 import time, hashlib, threading
 import vault
 from collections import defaultdict, deque
-from urllib.request import Request, urlopen
+from urllib.request import Request, HTTPRedirectHandler, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+urlopen = build_opener(NoRedirect).open
+
+
+def model_key():
+    return (
+        os.getenv("OPENAI_API_KEY") if os.getenv("WAYNEXORA_ALLOW_AI") == "1" else None
+    )
+
 
 GOALS = ["Just listen", "Shared experience", "Practical steps"]
 PORT = int(os.getenv("PORT", "8000"))
@@ -108,12 +123,27 @@ def init():
             c.executescript(
                 "BEGIN;\n" + (ROOT / "migration4.sql").read_text() + "\nCOMMIT;"
             )
-        if c.execute("pragma user_version").fetchone()[0] != 4:
+        if c.execute("pragma user_version").fetchone()[0] == 4:
+            c.executescript(
+                "BEGIN;\n" + (ROOT / "migration5.sql").read_text() + "\nCOMMIT;"
+            )
+        if c.execute("pragma user_version").fetchone()[0] != 5:
             raise RuntimeError("Unsupported database version")
         cleanup(c)
 
 
+# Event streams never count as activity. Keep the eight-hour absolute deadline.
+ACTIVE = """expires>unixepoch() AND touched>unixepoch()-CASE WHEN users.role='member' THEN 1800 ELSE 900 END"""
+SESSION_JOIN = (
+    "sessions JOIN users ON users.id=sessions.owner JOIN session_activity USING(token)"
+)
+
+
 def cleanup(c):
+    c.execute("delete from security_counts where day<date('now','-30 days')")
+    c.execute(
+        f"delete from sessions where token in (select sessions.token from {SESSION_JOIN} where not ({ACTIVE}))"
+    )
     c.execute(
         "delete from messages where request_id in (select id from requests where closed_at<unixepoch()-2592000)"
     )
@@ -160,7 +190,7 @@ def limit(key, count):
         while q and q[0] < now - 60:
             q.popleft()
         if len(q) >= count:
-            raise ValueError("Please wait a minute and try again.")
+            raise RateLimited("Please wait a minute and try again.")
         q.append(now)
 
 
@@ -170,7 +200,7 @@ class Pilot:
         self.cookies = []
         self.token = digest(ck["wn"].value if "wn" in ck else "")
         self.u = self.one(
-            "select users.* from sessions join users on users.id=sessions.owner where token=? and expires>unixepoch()",
+            f"select users.* from {SESSION_JOIN} where sessions.token=? and {ACTIVE}",
             self.token,
         )
         self.uid = self.u["id"] if self.u else None
@@ -218,7 +248,7 @@ class Pilot:
             goals=GOALS,
             me=None,
             line=self.one("select show_line from settings")[0],
-            ai=bool(os.getenv("OPENAI_API_KEY")),
+            ai=bool(model_key()),
             samples=SAMPLES,
         )
         if not u:
@@ -237,7 +267,7 @@ class Pilot:
             mfa=bool(u["totp"]),
             legacy=not bool(u["passhash"]),
             sessions=self.one(
-                "select count(*) from sessions where owner=? and expires>unixepoch()",
+                f"select count(*) from {SESSION_JOIN} where sessions.owner=? and {ACTIVE}",
                 me,
             )[0],
         )
@@ -282,8 +312,6 @@ class Pilot:
                 me,
             )
         )
-        if self.staff:
-            self.queue(out)
         return out
 
     def history(self, rid, before=2**63 - 1):
@@ -379,7 +407,7 @@ class Pilot:
     def action(self, a, d):
         me = self.uid
         u = self.u
-        if a not in ("logout", "delete-account"):
+        if a not in ("logout", "delete-account", "activity"):
             limit(me or "guest", 80 if me else 25)
         if a in (
             "join",
@@ -421,6 +449,13 @@ class Pilot:
             self.case(me, "appeal", None, safe(d.get("reason"), 500))
             return
         require(not u["suspended"])
+        if a == "review":
+            require(self.staff)
+            out = {}
+            self.queue(out)
+            return out
+        if a == "activity":
+            return {"ok": True}
         if a == "feed":
             return self.feed(d)
         i = d.get("id")
@@ -446,9 +481,14 @@ class Pilot:
                     and 0 < parent < 2**63
                     and public
                     and self.one(
-                        "select id from entries where id=? and topic=? and status='approved' and parent is null",
+                        """select e.id from entries e join users u on u.id=e.owner
+                        where e.id=? and e.topic=? and e.status='approved' and e.visibility='community'
+                        and e.parent is null and u.suspended=0
+                        and e.owner not in(select peer from blocks where owner=? union select owner from blocks where peer=?)""",
                         parent,
                         topic,
+                        me,
+                        me,
                     )
                     and self.one(
                         "select 1 from groups_joined where owner=? and topic=?",
@@ -653,7 +693,7 @@ class Pilot:
                     me,
                 )[0]
                 if sent >= 15:
-                    raise ValueError("Please wait a minute and try again.")
+                    raise RateLimited("Please wait a minute and try again.")
                 body = safe(d.get("body"))
                 if urgent(body):
                     return {"urgent": True, "held": True}
@@ -714,7 +754,8 @@ class Pilot:
     def queue(self, out):
         out["pending"] = self.all(
             """select e.id,e.topic,e.title,e.body,e.extra,e.kind,e.urgent,u.alias from entries e join users u on u.id=e.owner
-        where e.visibility='community' and e.status='pending' order by urgent desc,e.id"""
+        where e.visibility='community' and e.status='pending' and e.owner<>? order by urgent desc,e.id""",
+            self.uid,
         )
         for item in out["pending"]:
             item["revision"] = digest(json.dumps(item))
@@ -722,7 +763,9 @@ class Pilot:
             """select c.id,c.kind,c.reason,u.alias,c.urgent,
         case when c.kind='message' then (select body from messages where id=c.target and owner=c.subject)
         when c.kind='entry' then (select body from entries where id=c.target and owner=c.subject and visibility='community') end as evidence
-        from cases c join users u on u.id=c.subject where c.status='open' order by c.urgent desc,c.id"""
+        from cases c join users u on u.id=c.subject where c.status='open' and c.subject<>? and c.owner<>? order by c.urgent desc,c.id""",
+            self.uid,
+            self.uid,
         )
         if self.admin:
             out["audit"] = self.all("select * from audit order by rowid desc limit 50")
@@ -761,7 +804,13 @@ class Pilot:
             if case["urgent"]:
                 require(self.admin)
             if a in ("suspend", "restore"):
-                require(self.admin)
+                require(
+                    self.admin
+                    and (
+                        (a == "restore" and case["kind"] == "appeal")
+                        or (a == "suspend" and case["kind"] != "appeal")
+                    )
+                )
                 require(
                     self.run(
                         "update users set suspended=?,helper=0 where id=? and role='member'",
@@ -819,7 +868,7 @@ class Pilot:
                 "There are too few approved experiences for this topic. Would you prefer to write privately or look for a peer?"
             )
             return out
-        key = os.getenv("OPENAI_API_KEY")
+        key = model_key()
         if key and d.get("consent") is True:
             limit(self.uid + "ai", 3)
             payload = dict(
@@ -890,18 +939,37 @@ def metrics(c):
 
 def operator(args):
     with closing(db()) as c, c:
-        if args == ["metrics"]:
+        if args == ["security-status"]:
+            print(
+                json.dumps(
+                    {
+                        "schema": c.execute("pragma user_version").fetchone()[0],
+                        "security": rows(
+                            c.execute(
+                                "select day,category,total from security_counts order by day desc"
+                            )
+                        ),
+                        "staff_without_mfa": c.execute(
+                            "select count(*) from users where role<>'member' and totp is null"
+                        ).fetchone()[0],
+                    },
+                    indent=2,
+                )
+            )
+        elif args == ["metrics"]:
             print(json.dumps(metrics(c), indent=2))
         elif args[0] == "role" and len(args) == 3:
             role = pick(args[2], ["member", "moderator", "admin"])
             if (
                 c.execute(
-                    "update users set role=? where alias=? and suspended=0",
-                    (role, args[1]),
+                    "update users set role=? where alias=? and suspended=0 and ( ?='member' or (totp is not null and passhash is not null))",
+                    (role, args[1], role),
                 ).rowcount
                 != 1
             ):
-                raise SystemExit("Alias unavailable")
+                raise SystemExit(
+                    "Check alias, suspension and required staff two-step enrollment"
+                )
             c.execute(
                 "insert into audit(actor,action,target) values('operator',?,?)",
                 (role, args[1]),
@@ -1000,8 +1068,10 @@ def throttle(c, action, d, user=None):
     if action in quotas:
         require(user)
         bucket = "account:" + user + ":" + action
-    if action == "login":
+    if action == "login" and not d.get("key"):
         bucket += ":" + digest(str(d.get("alias", "")).strip().casefold())
+    elif user and action not in quotas:
+        bucket += ":" + user
     c.execute("begin immediate")
     c.execute("delete from attempts where started<=unixepoch()-60")
     c.execute(
@@ -1013,7 +1083,7 @@ def throttle(c, action, d, user=None):
     ]
     c.commit()
     if n > quotas.get(action, 12):
-        raise ValueError("Please wait a minute and try again.")
+        raise RateLimited("Please wait a minute and try again.")
 
 
 # Serialize short write transactions before acquiring a SQLCipher file lock.
@@ -1088,6 +1158,10 @@ class WebRequest:
         )
         require(env.get("HTTP_ORIGIN", ORIGIN) == ORIGIN)
         if not post and p == "/api/live":
+            with closing(db()) as c:
+                if not Pilot(c, self.cookies).u:
+                    self.headers(200, "text/event-stream")
+                    return [b'data: {"expired":true}\n\n']
             if not streams.acquire(False):
                 return self.respond({}, 503)
             self.headers(200, "text/event-stream")
@@ -1118,9 +1192,35 @@ class WebRequest:
             if post and app.u:
                 require(env.get("HTTP_X_SESSION") == digest("browser:" + app.token))
             out = app.action(p[5:], d) if post else app.state()
-        if post and p not in ("/api/history", "/api/feed"):
+            if app.u and (not post or p != "/api/history"):
+                c.execute(
+                    "update session_activity set touched=unixepoch() where token=? and touched<unixepoch()-10",
+                    (app.token,),
+                )
+        if post and p not in (
+            "/api/history",
+            "/api/feed",
+            "/api/activity",
+            "/api/review",
+        ):
             notify_clients()
         return self.respond(out or {"ok": True}, cookies=app.cookies)
+
+
+class RateLimited(ValueError):
+    pass
+
+
+def tally(category):
+    # Only fixed daily categories, never credentials, aliases, IPs or request text.
+    try:
+        with writer, closing(db()) as c, c:
+            c.execute(
+                "insert into security_counts values(CURRENT_DATE,?,1) on conflict(day,category) do update set total=total+1",
+                (category,),
+            )
+    except Exception:
+        print("Security counter unavailable", file=sys.stderr)
 
 
 def application(environ, start_response):
@@ -1131,7 +1231,17 @@ def application(environ, start_response):
         return [b"{}"]
     try:
         return request.dispatch()
+    except RateLimited:
+        tally("rate_limit")
+        request.headers(429, "application/json", [("Retry-After", "60")])
+        return [b'{"error":"Please wait a minute and try again."}']
     except Denied:
+        tally(
+            "authentication_denied"
+            if environ.get("PATH_INFO")
+            in ("/api/login", "/api/recover", "/api/activate")
+            else "access_denied"
+        )
         return request.respond(
             {"error": "Access denied. Check your sign-in or permissions."}, 403
         )
@@ -1142,6 +1252,7 @@ def application(environ, start_response):
         )
         return request.respond({"error": message if safe else "Check your input."}, 400)
     except Exception:
+        tally("server_error")
         return request.respond({"error": "Unable to complete this request."}, 500)
 
 
