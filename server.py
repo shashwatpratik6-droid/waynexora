@@ -3,7 +3,7 @@
 import sqlcipher3 as sqlite3
 import os, secrets, json, re, sys
 from pathlib import Path
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http import HTTPStatus
 from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 from contextlib import closing
@@ -906,11 +906,21 @@ def operator(args):
                 "insert into audit(actor,action,target) values('operator',?,?)",
                 (role, args[1]),
             )
-        elif args == ["backup"]:
+        elif args == ["local-backup"]:
             print(vault.backup(c, DB))
+        elif args == ["backup"]:
+            import portable
+
+            if not portable.config(DB).is_file():
+                raise SystemExit(
+                    "Run portable.py setup once before using portable backups. Use local-backup for profile-only snapshots."
+                )
+            target = Path(str(DB) + "." + str(time.time_ns()) + ".wnx")
+            secret = vault.reveal(portable.config(DB).read_bytes())
+            print(portable.archive(DB, target, secret))
         else:
             raise SystemExit(
-                'metrics | role "Peer ALIAS" moderator|admin|member | backup'
+                'metrics | role "Peer ALIAS" moderator|admin|member | backup | local-backup'
             )
 
 
@@ -926,17 +936,8 @@ def notify_clients():
         changes.notify_all()
 
 
-def stream(handler):
-    if not streams.acquire(False):
-        return handler.respond({}, 503)
+def stream(ck):
     try:
-        handler.connection.settimeout(10)
-        handler.send_response(200)
-        handler.send_header("Content-Type", "text/event-stream")
-        handler.send_header("Cache-Control", "no-store")
-        handler.send_header("X-Content-Type-Options", "nosniff")
-        handler.end_headers()
-        ck = SimpleCookie(handler.headers.get("Cookie", ""))
         last = None
         while True:
             with changes:
@@ -955,7 +956,7 @@ def stream(handler):
                     }
             encoded = json.dumps(data, separators=(",", ":"))
             if encoded != last:
-                handler.wfile.write(("data: " + encoded + "\n\n").encode())
+                yield ("data: " + encoded + "\n\n").encode()
                 last = encoded
                 if data.get("expired"):
                     return
@@ -964,8 +965,7 @@ def stream(handler):
                     with changes:
                         changes.wait_for(lambda: revision != seen, timeout=10)
                     continue
-                handler.wfile.write(b": keepalive\n\n")
-            handler.wfile.flush()
+                yield b": keepalive\n\n"
             ping = time.monotonic()
             with changes:
                 changes.wait_for(lambda: revision != seen, timeout=10)
@@ -1021,113 +1021,162 @@ def throttle(c, action, d, user=None):
 writer = threading.Lock()
 
 
-class Handler(BaseHTTPRequestHandler):
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(15)
+class WebRequest:
+    """One WSGI request. Never copy cookies, paths or request bodies into logs."""
 
-    def log_message(self, *args):
-        pass
+    def __init__(self, environ, start):
+        self.env = environ
+        self.start = start
+        self.cookies = SimpleCookie(environ.get("HTTP_COOKIE", ""))
+
+    def headers(self, status, mime, extra=()):
+        self.start(
+            f"{status} {HTTPStatus(status).phrase}",
+            [
+                ("Content-Type", mime + "; charset=utf-8"),
+                ("Cache-Control", "no-store"),
+                ("Referrer-Policy", "no-referrer"),
+                ("X-Content-Type-Options", "nosniff"),
+                (
+                    "Permissions-Policy",
+                    "camera=(), microphone=(), geolocation=(), payment=()",
+                ),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+                ("X-Frame-Options", "DENY"),
+                (
+                    "Content-Security-Policy",
+                    "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                ),
+                *extra,
+            ],
+        )
 
     def respond(self, data, status=200, mime="application/json", cookies=()):
         if not isinstance(data, bytes):
             data = json.dumps(data).encode()
-        self.send_response(status)
-        for k, v in [
-            ("Content-Type", mime + "; charset=utf-8"),
-            ("Content-Length", str(len(data))),
-            ("Cache-Control", "no-store"),
-            ("Referrer-Policy", "no-referrer"),
-            ("X-Content-Type-Options", "nosniff"),
-            (
-                "Content-Security-Policy",
-                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-            ),
-        ]:
-            self.send_header(k, v)
-        for ck in cookies:
-            self.send_header("Set-Cookie", ck)
-        self.end_headers()
-        self.wfile.write(data)
+        self.headers(
+            status,
+            mime,
+            [
+                ("Content-Length", str(len(data))),
+                *(("Set-Cookie", ck) for ck in cookies),
+            ],
+        )
+        return [data]
 
     def dispatch(self):
-        try:
-            if self.headers.get("Host") != urlsplit(ORIGIN).netloc:
-                raise Denied()
-            p = urlsplit(self.path).path
-            post = self.command == "POST"
-            if not post and p in ("/", "/style.css", "/app.js", "/art.js"):
-                return self.respond(
-                    (ROOT / "static" / (p[1:] or "index.html")).read_bytes(),
-                    200,
-                    (
-                        "text/html"
-                        if p == "/"
-                        else "text/css" if p.endswith("css") else "text/javascript"
-                    ),
-                )
-            if p == "/api/live" and not post:
-                require(
-                    self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
-                    and self.headers.get("Origin", ORIGIN) == ORIGIN
-                )
-                return stream(self)
-            if not p.startswith("/api/") or (not post and p != "/api/state"):
-                return self.respond({}, 404)
+        env = self.env
+        require(env.get("HTTP_HOST") == urlsplit(ORIGIN).netloc)
+        method = env["REQUEST_METHOD"]
+        if method not in ("GET", "POST"):
+            return self.respond({}, 405)
+        p = env["PATH_INFO"]
+        post = method == "POST"
+        files = {
+            "/": ("index.html", "text/html"),
+            "/style.css": ("style.css", "text/css"),
+            "/app.js": ("app.js", "text/javascript"),
+            "/art.js": ("art.js", "text/javascript"),
+        }
+        if not post and p in files:
+            name, mime = files[p]
+            return self.respond((ROOT / "static" / name).read_bytes(), mime=mime)
+        if not p.startswith("/api/"):
+            return self.respond({}, 404)
+        require(
+            env.get("HTTP_SEC_FETCH_SITE", "same-origin") in ("same-origin", "none")
+        )
+        require(env.get("HTTP_ORIGIN", ORIGIN) == ORIGIN)
+        if not post and p == "/api/live":
+            if not streams.acquire(False):
+                return self.respond({}, 503)
+            self.headers(200, "text/event-stream")
+            return stream(self.cookies)
+        if not post and p != "/api/state":
+            return self.respond({}, 404)
+        if post:
+            require(
+                env.get("HTTP_ORIGIN") == ORIGIN
+                and env.get("HTTP_X_WAYNEXORA") == "1"
+                and env.get("CONTENT_TYPE", "").split(";")[0].strip()
+                == "application/json"
+            )
+            length = int(env.get("CONTENT_LENGTH") or 0)
+            require(0 < length <= 24000)
+            d = json.loads(env["wsgi.input"].read(length))
+            require(isinstance(d, dict))
+        with writer, closing(db()) as c, c:
             if post:
-                require(
-                    self.headers.get("Origin") == ORIGIN
-                    and self.headers.get("X-Waynexora") == "1"
-                    and self.headers.get_content_type() == "application/json"
-                )
-                n = int(self.headers.get("Content-Length", 0))
-                require(0 < n <= 24000)
-                d = json.loads(self.rfile.read(n))
-                require(isinstance(d, dict))
-            with writer, closing(db()) as c, c:
-                if post:
-                    prior = Pilot(c, SimpleCookie(self.headers.get("Cookie", "")))
-                    throttle(c, p[5:], d, prior.uid)
-                c.execute("begin immediate")
-                app = Pilot(c, SimpleCookie(self.headers.get("Cookie", "")))
-                if post and app.u:
+                prior = Pilot(c, self.cookies)
+                if prior.u:
                     require(
-                        self.headers.get("X-Session") == digest("browser:" + app.token)
+                        env.get("HTTP_X_SESSION") == digest("browser:" + prior.token)
                     )
-                out = app.action(p[5:], d) if post else app.state()
-            if post and p not in ("/api/history", "/api/feed"):
-                notify_clients()
-            self.respond(out or {"ok": True}, cookies=app.cookies)
-        except Denied:
-            self.respond(
-                {"error": "Access denied. Check your sign-in or permissions."}, 403
-            )
-        except ValueError as e:
-            self.respond(
-                {
-                    "error": (
-                        str(e)
-                        if type(e) == ValueError
-                        and str(e).startswith(
-                            (
-                                "Enter",
-                                "Please",
-                                "Confirm",
-                                "Check",
-                                "Sharing",
-                                "Choose",
-                                "Invalid",
-                            )
-                        )
-                        else "Check your input."
-                    )
-                },
-                400,
-            )
-        except Exception:
-            self.respond({"error": "Unable to complete this request."}, 500)
+                throttle(c, p[5:], d, prior.uid)
+            c.execute("begin immediate")
+            app = Pilot(c, self.cookies)
+            if post and app.u:
+                require(env.get("HTTP_X_SESSION") == digest("browser:" + app.token))
+            out = app.action(p[5:], d) if post else app.state()
+        if post and p not in ("/api/history", "/api/feed"):
+            notify_clients()
+        return self.respond(out or {"ok": True}, cookies=app.cookies)
 
-    do_GET = do_POST = dispatch
+
+def application(environ, start_response):
+    try:
+        request = WebRequest(environ, start_response)
+    except Exception:
+        start_response("400 Bad Request", [("Content-Type", "application/json")])
+        return [b"{}"]
+    try:
+        return request.dispatch()
+    except Denied:
+        return request.respond(
+            {"error": "Access denied. Check your sign-in or permissions."}, 403
+        )
+    except ValueError as exc:
+        message = str(exc)
+        safe = type(exc) == ValueError and message.startswith(
+            ("Enter", "Please", "Confirm", "Check", "Sharing", "Choose", "Invalid")
+        )
+        return request.respond({"error": message if safe else "Check your input."}, 400)
+    except Exception:
+        return request.respond({"error": "Unable to complete this request."}, 500)
+
+
+def local_server(port):
+    from waitress import create_server
+
+    return create_server(
+        application,
+        host="127.0.0.1",
+        port=port,
+        threads=48,
+        connection_limit=128,
+        channel_timeout=45,
+        max_request_body_size=24001,
+        max_request_header_size=16384,
+        expose_tracebacks=False,
+        ident="Waynexora",
+    )
+
+
+def maintenance():
+    import portable
+
+    while True:
+        try:
+            with writer, closing(db()) as c, c:
+                cleanup(c)
+            portable.daily(DB)
+        except Exception as exc:
+            print(
+                f"Maintenance failed ({type(exc).__name__}). Check storage and run portable.py daily.",
+                file=sys.stderr,
+                flush=True,
+            )
+        time.sleep(3600)
 
 
 if __name__ == "__main__":
@@ -1143,15 +1192,7 @@ if __name__ == "__main__":
         operator(sys.argv[1:])
     else:
 
-        def maintenance():
-            while True:
-                time.sleep(3600)
-                try:
-                    with closing(db()) as c, c:
-                        cleanup(c)
-                except sqlite3.Error:
-                    pass
-
+        service = local_server(PORT)
         threading.Thread(target=maintenance, daemon=True).start()
         print(ORIGIN, flush=True)
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        service.run()

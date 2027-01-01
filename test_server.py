@@ -11,18 +11,18 @@ class PilotTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         server.DB = os.path.join(cls.tmp.name, "test.db")
         server.init()
-        cls.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-        server.ORIGIN = "http://127.0.0.1:" + str(cls.http.server_port)
-        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.http = server.local_server(0)
+        server.ORIGIN = "http://127.0.0.1:" + str(cls.http.effective_port)
+        threading.Thread(target=cls.http.run, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
-        cls.http.shutdown()
-        cls.http.server_close()
+        cls.http.task_dispatcher.shutdown()
+        cls.http.close()
         cls.tmp.cleanup()
 
     def call(self, action, data=None, cookie=""):
-        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
+        c = http.client.HTTPConnection("127.0.0.1", self.http.effective_port)
         h = {"Cookie": cookie}
         if cookie:
             h["X-Session"] = server.digest(
@@ -123,7 +123,7 @@ class PilotTest(unittest.TestCase):
         )
 
     def test_csrf(self):
-        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port)
+        c = http.client.HTTPConnection("127.0.0.1", self.http.effective_port)
         c.request(
             "POST",
             "/api/logout",
@@ -318,7 +318,7 @@ class PilotTest(unittest.TestCase):
         server.init()
         buf = io.StringIO()
         with redirect_stdout(buf):
-            server.operator(["backup"])
+            server.operator(["local-backup"])
         path = Path(buf.getvalue().strip())
         self.assertFalse(path.read_bytes().startswith(b"SQLite"))
         import vault

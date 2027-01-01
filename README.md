@@ -4,7 +4,7 @@ A local student peer support pilot for adults. Use fictional details only. No li
 
 ## Run on Windows
 
-Use Python 3.13 (tested with 3.13.15). The Windows runtime uses pinned PyOTP, pywin32 and sqlcipher3 Windows dependencies. Open PowerShell.
+Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
 
 ```powershell
 Set-Location D:\Waynexora
@@ -33,6 +33,10 @@ The server reads process environment variables directly. See .env.example. No do
 4. Try Guide without a key. Matching uses exact topic, approved stories and separate author permission. The guide quotes the What helped excerpt with its source ID. A local rule selects a question by support goal. The typed reflection is checked locally for risk terms and discarded. It is not used for semantic ranking.
 5. Submit feedback. Saving again replaces the account response. Reasons stay out of analytics. Opting in schedules one optional My space check-in after seven days. Uncheck the preference and save to withdraw. No outreach runs.
 
+## [Portable backups and disaster recovery](RECOVERY.md)
+
+Configure a separate offline recovery key once per database. After setup the service creates daily .wnx snapshots while running. Store copies away from this machine and keep the recovery key separately. The linked guide covers conversion of previous snapshots, verification and restoration on another Windows device.
+
 ## Operator workflow
 
 Create a separate test account, copy its full alias from My space and replace the example below. Only trusted machine operators should have filesystem access. Enroll the operator account in two-step sign-in. Refresh the browser after a role change.
@@ -42,8 +46,9 @@ python server.py role "Peer EXAMPLE" moderator
 python server.py role "Peer EXAMPLE" admin
 python server.py role "Peer EXAMPLE" member
 python server.py metrics
-python server.py backup
-# Example only. Use an actual snapshot name and a new, unused destination.
+python server.py backup  # portable after setup
+python server.py local-backup  # Windows-bound
+# Local-only example. Use an actual snapshot name and a new, unused destination.
 python server.py restore .\waynexora.db.TIMESTAMP.dpapi.bak .\restored.db
 ```
 
@@ -53,12 +58,12 @@ If danger is immediate, direct the person to local emergency services. In India 
 
 ## Privacy, migration and retention
 
-- [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) encrypts the full database, including messages, posts, accounts, analytics and audit data. Each database uses its own random 32-byte key. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the separate .key file, authenticator seeds and new backups under the running Windows account. These protections do not isolate data from code running as that account. Use the same Windows profile and machine for restoration. Private entries are excluded from shared feeds, moderator views and model input. Device administrators can read the database. Messages are not end-to-end encrypted. No routine HTTP request logs, remote analytics, fonts or CDNs. Use encrypted storage and restrict file access.
+- [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) encrypts the full database, including messages, posts, accounts, analytics and audit data. Each database uses its own random 32-byte key. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the separate .key file, authenticator seeds and local-only backups under the running Windows account. These protections do not isolate data from code running as that account. Only .dpapi.bak restoration requires the source profile. Private entries are excluded from shared feeds, moderator views and model input. Device administrators can read the database. Messages are not end-to-end encrypted. No routine HTTP request logs, remote analytics, fonts or CDNs. Use encrypted storage and restrict file access.
 - Credential and session values are random and stored as hashes. State changes require JSON, the custom header and exact Origin. Signed-in writes also require a session-bound header. Cookies use HttpOnly and SameSite Strict. Review [OWASP session](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and [CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) guidance before replacing this local service. Database-backed quotas cover messaging, requests, posts, reports and guide requests across restarts. The extra process-wide limits still reset on restart.
-- New installs create waynexora.db and waynexora.db.key together. Keep both under the same Windows profile. A missing key blocks startup. Never delete or regenerate the key to troubleshoot. A backup contains the protected data necessary for restoration. Verify recovery on the original Windows profile first. This does not cover losing that profile or the host.
+- New installs create waynexora.db and waynexora.db.key together. Keep both under the same Windows profile. A missing key blocks startup. Never delete or regenerate the key to troubleshoot. A portable .wnx snapshot and its external recovery file can restore access even after loss of the original host.
 - **Upgrade from plaintext v3**. Stop all processes using the database. Run `python server.py migrate-encryption` once with the same Windows account and WAYNEXORA_DB setting. The command rejects SQLite sidecars and existing key files, saves a DPAPI snapshot, checks an encrypted export against every table and replaces the original only after verification. It then applies migration4.sql. Startup will never silently open a legacy plaintext database. If interrupted, preserve the database, key, protected snapshot and staging files. Restore to a fresh path and inspect it before switching. Historical plaintext disk blocks, cloud copies and volume snapshots can survive replacement. Use volume encryption and a reviewed disposal policy.
-- To restore, run the command above with a fresh destination. Set $env:WAYNEXORA_DB to the restored path before running the server. Old protected backups are imported through memory into an encrypted file. Verify content and reconcile removals before allowing access. The SQLite journal must stay in DELETE mode for online backups.
-- The backup command encrypts an online SQLite snapshot beside the database. The restore command checks integrity and foreign keys, clears sessions and listings, and refuses to overwrite any existing file. Prior snapshots can revive old credentials or removed records. Reconcile those changes before returning to service. Protect or move backups off the development device. My space → Delete account removes the active account, its content, votes, sessions, events and related conversations by cascade. Old backups, independently written replies elsewhere, pseudonymous audit records and visit counts can remain. No secure physical erasure guarantee. Pilot policy requires operator deletion of snapshots within 30 days and all remaining test data within 30 days of pilot end. Startup and hourly maintenance clear expired sessions, stale enrollments, old throttling counters, 30-day security history and visits, plus messages in chats closed for at least 30 days. The remaining retention policy, backup deletion and final pilot purge are manual.
+- To restore a .dpapi.bak, run the command above with a fresh destination. Set $env:WAYNEXORA_DB to the restored path before running the server. Old protected backups are imported through memory into an encrypted file. Verify content and reconcile removals before allowing access. The SQLite journal must stay in DELETE mode for online backups.
+- The local-backup command encrypts an online SQLite snapshot beside the database. The restore command checks integrity and foreign keys, clears sessions and listings, and refuses to overwrite any existing file. Prior snapshots can revive old credentials or removed records. Reconcile those changes before returning to service. Protect or move backups off the development device. My space → Delete account removes the active account, its content, votes, sessions, events and related conversations by cascade. Old backups, independently written replies elsewhere, pseudonymous audit records and visit counts can remain. No secure physical erasure guarantee. Pilot policy requires operator deletion of snapshots within 30 days and all remaining test data within 30 days of pilot end. Startup and hourly maintenance clear expired sessions, stale enrollments, old throttling counters, 30-day security history and visits, plus messages in chats closed for at least 30 days. Manual archives, off-device copies and final pilot purge remain operator duties.
 - The 30-day browser cookie estimates unique visits. The dashboard counts distinct accounts reaching each step independently, including ever reporting helpful feedback. Return means an active day at least seven UTC calendar days after onboarding. These are reach counts with different denominators, not a sequential conversion rate. Counts below five are suppressed or omitted. No free text or aliases go into exports. Small-cell rules alone cannot prevent inference across repeated exports. Restrict access.
 - Optional third party is OpenAI via [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create). Leave OPENAI_API_KEY unset unless authorized for costs and processing. With a key and explicit per-use consent, the server sends topic, goal, up to three authorized excerpts with IDs and fixed prompts. Only an index into three reviewed questions is accepted. Invalid output or timeout falls back locally. store=false does not guarantee zero provider retention. Review contractual terms and data handling first. No live provider request is required for testing.
 
@@ -78,10 +83,12 @@ Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright
 
 ## Release checklist
 
+- [x] Portable encrypted backups, profile-independent recovery test with simulated destination key protection, daily snapshots, and a loopback-only Waitress service with bounded connections, worker threads, request sizes and timeouts. The service test covers 160 requests across 16 isolated synthetic sessions.
+
 - [x] Whole-database encryption, protected restore, durable action limits, append-only audit triggers, ten-item community and reply pages and a threaded write test. Audit triggers guard against ordinary edits. A privileged operator can still change the schema or replace files.
 
 - [x] Local pseudonymous access, writing, reviewed sharing, topic groups, matching, real-time chat, offline recovery, authenticator checks, moderation, feedback, retention counts and aggregate export.
 - [x] Demo only — fictional examples, self-declared age and experience, a short training check, keyword triage and optional AI question selection tested with a mock.
 - [ ] Keep public deployment disabled. Assign trained staff, safeguarding leads, escalation contacts, independent appeals review and response expectations. Complete clinical, privacy, legal and security reviews. Verify campus identity, KIT name and outreach authorization. No quantitative validation yet.
-- [ ] Replace the loopback HTTP server with a hardened service, independently reviewed identity and recovery controls, stronger age and helper verification, phishing-resistant staff authentication, distributed quotas, automated lifecycle enforcement, off-host disaster recovery and external audit storage. Load-test sustained multi-user traffic.
+- [ ] Arrange independent review of authentication and recovery, stronger age and helper verification, phishing-resistant staff authentication, distributed quotas, automated lifecycle enforcement, an off-host restore exercise on a separate physical machine and external audit storage. Load-test sustained multi-user traffic.
 - [ ] Complete abuse and multilingual safety evaluation, live provider validation under authorized budget, assistive technology and physical-device testing, WCAG 2.2 AA review, cohort disclosure analysis and consented follow-up operations.
