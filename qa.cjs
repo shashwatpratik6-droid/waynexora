@@ -165,7 +165,7 @@ const fs = require("node:fs"),
     for (const name of [
       "How it works",
       "Privacy",
-      "Guidelines",
+      "Rules",
       "Urgent help",
     ]) {
       await click(name);
@@ -183,20 +183,20 @@ const fs = require("node:fs"),
     assert.equal(await permissions.isVisible(), false);
     await p.fill("[name=title]", "Synthetic");
     await p.fill("textarea", "<img src=x onerror=alert(1)>");
-    await click("Save entry");
+    await click("Save note");
     await p.waitForSelector("article");
     assert.equal(await p.locator("img").count(), 0);
     await check("mine");
     await click("Menu");
     await p.locator("nav [data-to=book]").click();
-    await click("Share an experience");
+    await click("Share a story");
     await p.selectOption("[name=visibility]", "community");
     await check("story");
     await click("My space");
     for (let name of [
-      "Experiences",
-      "Communities",
-      "Find a peer",
+      "Stories",
+      "Groups",
+      "Find a student",
       "Chat",
       "Guide",
       "Feedback",
@@ -221,14 +221,14 @@ const fs = require("node:fs"),
       { env },
     );
     await p.reload();
-    await click("Find a peer");
+    await click("Find a student");
     await p.locator("summary").click();
     await p.selectOption("[name=answer]", "Ask what would help");
     await p.check("[name=training]");
     await p.check("[name=opt]");
-    await click("Offer support");
+    await click("Offer help");
     await p.waitForSelector("text=Saved.");
-    await click("Communities");
+    await click("Groups");
     await click("Join College life");
     await p.waitForSelector("text=Leave College life");
     await click("Write a post");
@@ -236,16 +236,16 @@ const fs = require("node:fs"),
     await p.fill("textarea", "Example");
     await p.check("[name=consent]");
     p.on("dialog", (d) => d.accept());
-    await click("Save entry");
-    await p.waitForSelector("text=College life · Under review");
+    await click("Save note");
+    await p.waitForSelector("text=College life · Waiting for check");
     const q = await open(1280);
     q.on("dialog", (d) => d.accept());
     await q.joinPilot();
     await click("Chat");
     await p.waitForSelector("text=Live updates on");
-    await q.pressButton("Find a peer");
-    await q.pressButton("Request a chat");
-    await q.waitForSelector("text=Waiting for your peer to accept");
+    await q.pressButton("Find a student");
+    await q.pressButton("Ask to chat");
+    await q.waitForSelector("text=Waiting for the other student to say yes");
     await click("Accept");
     await q.waitForSelector("textarea");
     await q.fill("textarea", "draft text");
@@ -267,12 +267,12 @@ const fs = require("node:fs"),
     await q.pressButton("Block");
     await p.waitForSelector("text=No open chats.");
     for (let i = 1; i <= 11; i++) {
-      await q.pressButton("Communities");
+      await q.pressButton("Groups");
       await q.pressButton("Write a post");
       await q.fill("[name=title]", "Queue fixture " + i);
       await q.fill("textarea", "Example for review");
       await q.check("[name=consent]");
-      await q.pressButton("Save entry");
+      await q.pressButton("Save note");
       await q
         .getByText("Queue fixture " + i, { exact: true })
         .first()
@@ -287,17 +287,17 @@ const fs = require("node:fs"),
     await p.fill("[name=recovery]", p.recovery);
     await p.fill("[name=password]", "new synthetic passphrase");
     await p.fill("[name=repeat]", "new synthetic passphrase");
-    await click("Reset passphrase");
+    await click("Reset password");
     await p.waitForSelector("code");
     assert.notEqual(await p.locator("code").textContent(), p.recovery);
     await check("recovery code");
     await click("I saved it. Continue");
     await check("security");
-    await p.getByText("Enable two-step sign-in").click();
+    await p.getByText("Turn on 2-step login").click();
     await p
       .locator("[data-action=enroll] [name=current]")
       .fill("new synthetic passphrase");
-    await click("Set up authenticator");
+    await click("Set up code app");
     const seed = await p.locator("code").textContent();
     const otp = execFileSync(
       "python",
@@ -310,8 +310,8 @@ const fs = require("node:fs"),
       .toString()
       .trim();
     await p.fill("[name=otp]", otp);
-    await click("Verify and enable");
-    await p.waitForSelector("text=Two-step sign-in is enabled");
+    await click("Check and turn on");
+    await p.waitForSelector("text=2-step login is on");
     const cdp = await p.context().newCDPSession(p);
     await cdp.send("WebAuthn.enable");
     await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -339,8 +339,8 @@ const fs = require("node:fs"),
           .trim(),
       );
     await check("passkey");
-    await click("Register passkey");
-    await p.waitForSelector("text=Review passkey registered.");
+    await click("Save passkey");
+    await p.waitForSelector("text=Review passkey saved.");
 
     await click("My space");
     const alias = await p.locator("main > p").first().textContent();
