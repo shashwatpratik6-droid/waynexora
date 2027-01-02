@@ -158,19 +158,30 @@ def initialize(path):
 
 
 def backup(c, db):
-    if c.execute("pragma journal_mode").fetchone()[0].lower() != "delete":
-        raise RuntimeError("Snapshots require DELETE journal mode")
     c.execute("begin immediate")
     try:
-        verify(c)
-        key = reveal(keyfile(db).read_bytes())
-        raw = Path(db).read_bytes()
-        if raw.startswith(HEADER):
-            raise RuntimeError("Unencrypted database")
+        return locked_snapshot(c, db)
     finally:
         c.rollback()
+
+
+def locked_snapshot(c, db):
+    """Caller holds a writer reservation and has not changed any pages."""
+    if (
+        not c.in_transaction
+        or c.execute("pragma journal_mode").fetchone()[0].lower() != "delete"
+    ):
+        raise RuntimeError("Snapshots require a locked database in DELETE mode")
+    verify(c)
+    key = reveal(keyfile(db).read_bytes())
+    raw = Path(db).read_bytes()
+    if raw.startswith(HEADER):
+        raise RuntimeError("Unencrypted database")
+    payload = SNAPSHOT + key + raw
     path = Path(str(db) + "." + str(time.time_ns()) + ".dpapi.bak")
-    save_new(path, protect(SNAPSHOT + key + raw))
+    save_new(path, protect(payload))
+    if reveal(path.read_bytes()) != payload:
+        raise ValueError("Snapshot read-back failed")
     return path
 
 

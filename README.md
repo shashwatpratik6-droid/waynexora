@@ -4,7 +4,7 @@ A local student peer support pilot for adults. Use fictional details only. No li
 
 ## Run on Windows
 
-Read the [operator checklist](SECURITY.md). Save and verify a backup with your existing version before upgrading. On first startup schema 6 ends staff sessions, turns off helper listings and preserves pending chat requests. Requests are paused and accepted chats stay read-only until the helper is cleared. Existing staff must return to member status to enroll a passkey.
+Read the [operator checklist](SECURITY.md). Save and verify a backup with your existing version before upgrading. For an existing versioned database the app also makes a local encrypted backup, reads it back and applies pending migrations in one transaction. Failed backup or validation stops startup. Keep the portable backup separately. On first startup schema 6 ends staff sessions, turns off helper listings and preserves pending chat requests. Requests are paused and accepted chats stay read-only until the helper is cleared. Existing staff must return to member status to enroll a passkey.
 
 Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, fido2, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
 
@@ -33,7 +33,7 @@ The server reads process environment variables directly. See .env.example. No do
 
 1. Write a fictional note. Leave it private. Check My space to edit or delete. A community submission requires explicit consent. The institution field stays private. A story has additional reflection and boundary fields. Its guide permission is separate.
 2. Join a topic in Communities. Send a post for review. A separate moderator must approve it before it appears. Search within a topic, react, reply or report. Reports remove a post from view pending review. Editing requires fresh review. Deleting a parent removes replies.
-3. In the second profile, get operator approval using the steps below, then reload and use Find a peer → Offer peer support. Complete orientation and opt in. The listing lasts an hour and ends on sign-out or withdrawal. Use identical topic and goal selections in the first profile. Request a chat. Open Chat in the second profile to accept. Server-sent events deliver requests, messages and connection changes. The server rechecks access on each wake-up, including ten-second heartbeats. Each live snapshot includes the last 50 messages per accepted chat. Earlier messages load in authorized pages. Drafts remain in memory during incoming messages. Refresh is a fallback. This single-process pilot caps concurrent streams at 32. Declining, blocking or withdrawing closes the pair permanently in this pilot. No simulated responses.
+3. In the second profile, get operator approval using the steps below, then reload and use Find a peer → Offer peer support. Complete orientation and opt in. The listing lasts an hour and ends on sign-out or withdrawal. Use identical topic and goal selections in the first profile. Request a chat. Open Chat in the second profile to accept. Server-sent events deliver requests, messages and connection changes. The server rechecks access on each wake-up, including ten-second heartbeats. Each live snapshot includes the last 50 messages per accepted chat. Earlier messages load in authorized pages. Drafts remain in memory during incoming messages. Refresh is a fallback. This single-process pilot caps concurrent streams at 32, with four per account. If live updates disconnect, close extra tabs and use Refresh. Declining, blocking or withdrawing closes the pair permanently in this pilot. No simulated responses.
 4. Try Guide without a key. Matching uses exact topic, approved stories and separate author permission. The guide quotes the What helped excerpt with its source ID. A local rule selects a question by support goal. The typed reflection is checked locally for risk terms and discarded. It is not used for semantic ranking.
 5. Submit feedback. Saving again replaces the account response. Reasons stay out of analytics. Opting in schedules one optional My space check-in after seven days. Uncheck the preference and save to withdraw. No outreach runs.
 
@@ -92,9 +92,10 @@ If danger is immediate, direct the person to local emergency services. In India 
 ## Verification
 
 ```powershell
-python -m compileall -q server.py identity.py staff_keys.py portable.py vault.py load_check.py
+python -m compileall -q server.py identity.py staff_keys.py portable.py vault.py load_check.py live_check.py
 python -m unittest -v
 python load_check.py  # 24 synthetic accounts for one minute
+python live_check.py  # 12 simultaneous conversations, about two minutes
 # The intentional wrong-key test may emit SQLCipher page authentication errors.
 node --check static/app.js
 node --check static/art.js
@@ -111,8 +112,9 @@ Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright
 - [x] Whole-database encryption, protected restore, durable action limits, append-only audit triggers, ten-item community and reply pages and a threaded write test. Audit triggers guard against ordinary edits. A privileged operator can still change the schema or replace files.
 
 - [x] Local pseudonymous access, writing, reviewed sharing, topic groups, matching, real-time chat, offline recovery, authenticator checks, moderation, feedback, retention counts and aggregate export.
-- [x] Staff passkey verification, time-limited operator approval for helpers, paged moderation and a one-minute mixed HTTP load check.
+- [x] Staff passkey verification, time-limited operator approval for helpers, paged moderation and a mixed HTTP load check and 24 simultaneous live streams.
+- [x] [Recovery-key rotation and restore checks](RECOVERY.md#rotate-the-portable-recovery-key), automatic migration backup and rollback on failed validation.
 - [x] Demo only — fictional examples, self-declared age and experience, a short training check, keyword triage and optional AI question selection tested with a mock.
 - [ ] Keep public deployment disabled. Assign trained staff, safeguarding leads, escalation contacts, independent appeals review and response expectations. Complete clinical, privacy, legal and security reviews. Verify campus identity, KIT name and outreach authorization. No quantitative validation yet.
-- [ ] Arrange independent review of authentication and recovery, validated age and helper verification, staff authenticator and recovery policy, distributed quotas, automated lifecycle enforcement, an off-host restore exercise on a separate physical machine and external audit storage. Test longer workloads with concurrent streams and representative data sizes.
+- [ ] Arrange independent review of authentication and recovery, validated age and helper verification, staff authenticator and recovery policy, distributed quotas, automated lifecycle enforcement, an off-host restore exercise on a separate physical machine and external audit storage. Test multi-hour workloads with representative data sizes and real network interruptions.
 - [ ] Complete abuse and multilingual safety evaluation, live provider validation under authorized budget, assistive technology and physical-device testing, WCAG 2.2 AA review, cohort disclosure analysis and consented follow-up operations.

@@ -27,6 +27,12 @@ Reference controls include [OWASP session management](https://cheatsheetseries.o
 - The guide, chat and moderation rules include a few Hindi and Romanized Hindi phrases alongside English flags. They miss many expressions and may flag unrelated text. Arrange independent language and safety evaluation.
 - Run `python load_check.py` separately. It verifies private draft isolation, membership changes and database integrity on a temporary local service. Results are machine-specific. This exercise excludes active event streams, sign-in traffic and long-duration outages.
 
+## Upgrade and live messaging checks
+
+- Existing versioned databases get a Windows-bound snapshot before schema changes. The writer reservation covers backup read-back, migration and validation. Tests exercise storage failure, rollback after validation failure and restoration of the previous version. Use a separate portable backup before upgrades.
+- Daily jobs test a temporary encrypted restore before pruning old snapshots. The external-key check and rotation procedure are in [RECOVERY.md](RECOVERY.md). Tests verify failed rotation leaves the protected working key unchanged.
+- `python live_check.py` uses a temporary database, 24 loopback streams and 12 pairs exchanging 288 messages. It checks each recipient, private draft isolation, logout invalidation and database integrity. The per-account cap protects availability in one process only. These synthetic tests exclude public networks, large volumes and sign-in bursts.
+
 ## Operator checks
 
 1. Follow the [setup guide](README.md) under a dedicated Windows account. Keep external AI disabled for local checks. Update the interpreter, Edge and Windows through their supported channels.
@@ -40,4 +46,4 @@ Reference controls include [OWASP session management](https://cheatsheetseries.o
 - Independent security and privacy assessment, clinical review, trained moderation coverage and escalation procedures. Age and experience remain self-declared.
 - An approved hosting design with TLS, encrypted volumes, isolated service identities, managed staff devices, centralized limits and external tamper-resistant audit monitoring. Existing throttling and audit triggers are local controls.
 - A separate-device recovery drill, tested credential rotation and retention enforcement across all copies. Local administrators and the running service can read content. Chat lacks end-to-end encryption.
-- Sustained capacity testing beyond the one-minute 24-account exercise, physical-device and assistive-technology testing, multilingual safety evaluation and disclosure review for aggregate metrics. No live provider validation or public rollout is included.
+- Multi-hour capacity testing beyond the local 24-account exercises, physical-device and assistive-technology testing, multilingual safety evaluation and disclosure review for aggregate metrics. No live provider validation or public rollout is included.

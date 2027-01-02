@@ -46,6 +46,64 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.send("POST", "/api/login", data="a" * 30000)[0], 413)
         self.assertEqual(self.send()[2]["X-Frame-Options"], "DENY")
 
+    def test_targeted_wakeups(self):
+        for uid in ("a", "a", "b", "c"):
+            self.assertTrue(server.subscribe(uid))
+            self.addCleanup(server.unsubscribe, uid)
+        server.notify_clients(("a", "b"))
+        self.assertEqual(server.revisions, {"a": 1, "b": 1, "c": 0})
+        server.notify_clients()
+        self.assertEqual(server.revisions, {"a": 2, "b": 2, "c": 1})
+        server.notify_clients(("c", "offline"))
+        self.assertNotIn("offline", server.revisions)
+        self.assertEqual(server.revisions["c"], 2)
+
+    def test_live_account_budget(self):
+        import json
+
+        key = secrets.token_urlsafe(32)
+        uid = secrets.token_hex(16)
+        headers = {"Cookie": "wn=" + key}
+        with closing(server.db()) as c, c:
+            c.execute(
+                "insert into users(id,alias,adult) values(?,?,1)",
+                (uid, "Stream fixture"),
+            )
+            c.execute(
+                "insert into sessions values(?,?,unixepoch()+60)",
+                (server.digest(key), uid),
+            )
+        opened = []
+        try:
+            for _ in range(server.MAX_PER_ACCOUNT):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                opened.append(conn)
+                conn.request("GET", "/api/live", headers=headers)
+                resp = conn.getresponse()
+                self.addCleanup(resp.close)
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(
+                    json.loads(resp.readline()[6:])["alias"], "Stream fixture"
+                )
+            self.assertEqual(self.send(path="/api/live", headers=headers)[0], 503)
+            self.assertEqual(self.send(headers=headers)[0], 200)
+            self.assertEqual(
+                self.send(path="/api/live")[1], b'data: {"expired":true}\n\n'
+            )
+        finally:
+            with closing(server.db()) as c, c:
+                c.execute("delete from sessions where owner=?", (uid,))
+            server.notify_clients()
+            for conn in opened:
+                conn.close()
+        import time
+
+        deadline = time.monotonic() + 10
+        while uid in server.subscribers and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertNotIn(uid, server.subscribers)
+        self.assertNotIn(uid, server.revisions)
+
     def test_parallel_sessions(self):
         keys = [secrets.token_urlsafe(32) for _ in range(16)]
         with closing(server.db()) as c, c:

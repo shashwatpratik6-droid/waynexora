@@ -103,39 +103,45 @@ PORT = int(os.getenv("PORT", "8000"))
 ORIGIN = os.getenv("ORIGIN", f"http://127.0.0.1:{PORT}")
 
 
+SCHEMA = 6
+
+
+def upgrade(c):
+    # executescript commits any open transaction. Keep the backup, migration
+    # and verification under one writer reservation instead.
+    c.execute("begin immediate")
+    start = c.execute("pragma user_version").fetchone()[0]
+    if not 0 <= start <= SCHEMA:
+        raise RuntimeError("Unsupported database version")
+    if 0 < start < SCHEMA:
+        vault.locked_snapshot(c, DB)
+    for step in range(start + 1, SCHEMA + 1):
+        script = ROOT / ("migration.sql" if step == 1 else f"migration{step}.sql")
+        statement = ""
+        for line in script.read_text(encoding="utf8").splitlines(True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                c.execute(statement)
+                statement = ""
+        if (
+            statement.strip()
+            or not c.in_transaction
+            or c.execute("pragma user_version").fetchone()[0] != step
+        ):
+            raise RuntimeError("Incomplete schema migration")
+    if start < SCHEMA:
+        vault.verify(c)
+
+
 def init():
     vault.initialize(DB)
-    baseline()
-    with closing(db()) as c, c:
+    with closing(db()) as c:
         if not c.execute("pragma user_version").fetchone()[0]:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration.sql").read_text() + "\nCOMMIT;"
-            )
-
-        if c.execute("pragma user_version").fetchone()[0] == 1:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration2.sql").read_text() + "\nCOMMIT;"
-            )
-
-        if c.execute("pragma user_version").fetchone()[0] == 2:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration3.sql").read_text() + "\nCOMMIT;"
-            )
-        if c.execute("pragma user_version").fetchone()[0] == 3:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration4.sql").read_text() + "\nCOMMIT;"
-            )
-        if c.execute("pragma user_version").fetchone()[0] == 4:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration5.sql").read_text() + "\nCOMMIT;"
-            )
-        if c.execute("pragma user_version").fetchone()[0] == 5:
-            c.executescript(
-                "BEGIN;\n" + (ROOT / "migration6.sql").read_text() + "\nCOMMIT;"
-            )
-        if c.execute("pragma user_version").fetchone()[0] != 6:
-            raise RuntimeError("Unsupported database version")
-        cleanup(c)
+            baseline()
+        with c:
+            upgrade(c)
+        with c:
+            cleanup(c)
 
 
 # Event streams never count as activity. Keep the eight-hour absolute deadline.
@@ -211,6 +217,7 @@ class Pilot:
     def __init__(self, c, ck):
         self.c = c
         self.cookies = []
+        self.audience = None
         self.token = digest(ck["wn"].value if "wn" in ck else "")
         self.u = self.one(
             f"select users.* from {SESSION_JOIN} where sessions.token=? and {ACTIVE}",
@@ -666,6 +673,7 @@ class Pilot:
                 goal,
             )
             self.event("request")
+            self.audience = (me, p[0])
         elif a in ("respond", "message", "block", "flag", "history"):
             r = self.one(
                 "select * from requests where id=? and (sender=? or recipient=?)",
@@ -676,6 +684,7 @@ class Pilot:
             require(r and r["status"] in ("pending", "accepted"))
             peer = r["recipient"] if r["sender"] == me else r["sender"]
             require(self.available(peer))
+            self.audience = (me, peer)
             if a == "history":
                 before = d.get("before")
                 require(
@@ -1101,23 +1110,50 @@ def operator(args):
 
 
 changes = threading.Condition()
-revision = 0
-streams = threading.BoundedSemaphore(32)
+revisions = {}
+# A live connection occupies a Waitress worker. Keep 16 workers available
+# for normal requests and limit the number of open tabs per account.
+subscribers = {}
+MAX_STREAMS = 32
+MAX_PER_ACCOUNT = 4
 
 
-def notify_clients():
-    global revision
+def subscribe(uid):
     with changes:
-        revision += 1
+        if (
+            sum(subscribers.values()) >= MAX_STREAMS
+            or subscribers.get(uid, 0) >= MAX_PER_ACCOUNT
+        ):
+            return False
+        subscribers[uid] = subscribers.get(uid, 0) + 1
+        revisions.setdefault(uid, 0)
+        return True
+
+
+def unsubscribe(uid):
+    with changes:
+        subscribers[uid] -= 1
+        if not subscribers[uid]:
+            del subscribers[uid]
+            del revisions[uid]
+
+
+def notify_clients(audience=None):
+    # Mark only the affected accounts dirty. Authorization changes with a
+    # wider impact still invalidate every subscriber's view.
+    with changes:
+        for uid in subscribers if audience is None else audience:
+            if uid in revisions:
+                revisions[uid] += 1
         changes.notify_all()
 
 
-def stream(ck):
+def stream(ck, uid):
     try:
         last = None
         while True:
             with changes:
-                seen = revision
+                seen = revisions[uid]
             with closing(db()) as c:
                 c.execute("BEGIN")
                 app = Pilot(c, ck)
@@ -1138,18 +1174,21 @@ def stream(ck):
                 if data.get("expired"):
                     return
             else:
-                if time.monotonic() - ping < 10:
+                remaining = 10 - (time.monotonic() - ping)
+                if remaining > 0:
                     with changes:
-                        changes.wait_for(lambda: revision != seen, timeout=10)
+                        changes.wait_for(
+                            lambda: revisions[uid] != seen, timeout=remaining
+                        )
                     continue
                 yield b": keepalive\n\n"
             ping = time.monotonic()
             with changes:
-                changes.wait_for(lambda: revision != seen, timeout=10)
+                changes.wait_for(lambda: revisions[uid] != seen, timeout=10)
     except (OSError, sqlite3.Error):
         pass
     finally:
-        streams.release()
+        unsubscribe(uid)
 
 
 def throttle(c, action, d, user=None):
@@ -1272,13 +1311,18 @@ class WebRequest:
         require(env.get("HTTP_ORIGIN", ORIGIN) == ORIGIN)
         if not post and p == "/api/live":
             with closing(db()) as c:
-                if not Pilot(c, self.cookies).u:
+                uid = Pilot(c, self.cookies).uid
+                if not uid:
                     self.headers(200, "text/event-stream")
                     return [b'data: {"expired":true}\n\n']
-            if not streams.acquire(False):
+            if not subscribe(uid):
                 return self.respond({}, 503)
-            self.headers(200, "text/event-stream")
-            return stream(self.cookies)
+            try:
+                self.headers(200, "text/event-stream")
+                return stream(self.cookies, uid)
+            except Exception:
+                unsubscribe(uid)
+                raise
         if not post and p != "/api/state":
             return self.respond({}, 404)
         if post:
@@ -1310,13 +1354,26 @@ class WebRequest:
                     "update session_activity set touched=unixepoch() where token=? and touched<unixepoch()-10",
                     (app.token,),
                 )
-        if post and p not in (
-            "/api/history",
-            "/api/feed",
-            "/api/activity",
-            "/api/review",
+        # Only changes to conversations or authorization wake live readers.
+        if post and p[5:] in (
+            "logout",
+            "delete-account",
+            "change",
+            "recover",
+            "rotate",
+            "revoke",
+            "activate",
+            "register-finish",
+            "verify-finish",
+            "helper",
+            "request",
+            "respond",
+            "message",
+            "block",
+            "suspend",
+            "restore",
         ):
-            notify_clients()
+            notify_clients(app.audience)
         return self.respond(out or {"ok": True}, cookies=app.cookies)
 
 

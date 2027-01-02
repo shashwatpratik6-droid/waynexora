@@ -1,6 +1,7 @@
 """Operator-only, authenticated, cross-profile SQLCipher snapshots."""
 
 import argparse
+import hashlib
 import os
 import secrets
 import tempfile
@@ -134,6 +135,9 @@ def unpack(path, secret):
     if path.stat().st_size > MAX_BYTES * 2:
         raise ValueError("Archive too large")
     token = path.read_bytes()
+    # The archive writer always produces complete, padded base64 frames.
+    if not token or len(token) % 4:
+        raise InvalidToken()
     raw = Fernet(secret).decrypt(token)
     if not raw.startswith(FORMAT):
         raise ValueError("Unknown format")
@@ -166,12 +170,16 @@ def archive(db, dest, secret):
 
 
 def restore(source, target, key_path):
+    return restore_with_secret(source, target, Path(key_path).read_bytes())
+
+
+def restore_with_secret(source, target, secret):
     target = Path(target)
     protected = vault.keyfile(target)
     if target.suffix != ".db" or target.exists() or protected.exists():
         raise ValueError("Use an unused .db path")
     vault.assert_offline(target)
-    key, raw = unpack(Path(source), Path(key_path).read_bytes())
+    key, raw = unpack(Path(source), secret)
     with tempfile.TemporaryDirectory(dir=target.parent) as td:
         snapshot = Path(td) / "snapshot.db"
         staged = Path(td) / "destination.db"
@@ -195,13 +203,85 @@ def restore(source, target, key_path):
 
 
 def drill(source, key_path):
-    with tempfile.TemporaryDirectory() as td:
-        restored = restore(source, Path(td) / "drill.db", key_path)
-        with closing(vault.connect(restored)) as c:
-            check_db(c)
-            if c.execute("select count(*) from sessions").fetchone()[0]:
-                raise ValueError("Active sessions in restore")
+    verify_restore(source, Path(key_path).read_bytes())
     return "Verified encrypted restore and database integrity"
+
+
+def verify_restore(source, secret):
+    with tempfile.TemporaryDirectory() as td:
+        restored = restore_with_secret(source, Path(td) / "drill.db", secret)
+        with closing(vault.connect(restored)) as c:
+            version = check_db(c)
+            cleared = ["sessions"]
+            if version >= 3:
+                cleared.append("enrollment")
+            if version >= 6:
+                cleared.extend(
+                    ["staff_keys", "staff_proofs", "key_challenges", "helper_clearance"]
+                )
+            for table in cleared:
+                if c.execute("select 1 from " + table + " limit 1").fetchone():
+                    raise ValueError("Access state in restore")
+            if c.execute(
+                "select 1 from users where role<>'member' or helper<>0 limit 1"
+            ).fetchone():
+                raise ValueError("Privileges in restore")
+            return version
+
+
+def rotate(db, current_key, new_key):
+    """Offline operation. Leave all historical archives and keys untouched."""
+    vault.assert_offline(db)
+    original = config(db).read_bytes()
+    if not secrets.compare_digest(
+        vault.reveal(original), Path(current_key).read_bytes()
+    ):
+        raise InvalidToken()
+    with closing(vault.connect(db)) as c:
+        check_db(c)
+    secret = new_secret(new_key)
+    dest = Path(str(db) + f".rotation-{time.time_ns()}.wnx")
+    archive(db, dest, secret)
+    drill(dest, new_key)
+    with tempfile.TemporaryDirectory(dir=config(db).parent) as td:
+        staged = Path(td) / "working.key"
+        vault.save_new(staged, vault.protect(secret))
+        if vault.reveal(staged.read_bytes()) != secret:
+            raise ValueError("Key read-back failed")
+        with closing(vault.connect(db)) as c, c:
+            c.execute("begin immediate")
+            if config(db).read_bytes() != original:
+                raise RuntimeError("Backup configuration changed during rotation")
+            os.replace(staged, config(db))
+    return dest
+
+
+def snapshot_path(db, secret, day, version):
+    # A rotation or schema change needs a new same-day archive. Older keys
+    # remain outside the app and their files are not eligible for pruning.
+    tag = hashlib.sha256(secret).hexdigest()[:16]
+    return Path(str(db) + ".snapshots") / f"auto-{day}-v{version}-{tag}.wnx"
+
+
+def check_daily(db, key):
+    secret = Path(key).read_bytes()
+    if not secrets.compare_digest(vault.reveal(config(db).read_bytes()), secret):
+        raise InvalidToken()
+    with closing(vault.connect(db)) as c:
+        version = check_db(c)
+    path = snapshot_path(db, secret, int(time.time() // DAY), version)
+    if (
+        path.is_symlink()
+        or path.parent.is_symlink()
+        or path.parent.is_junction()
+        or not path.is_file()
+    ):
+        raise ValueError("Missing or unsafe daily backup")
+    if verify_restore(path, secret) != version:
+        raise ValueError("Wrong snapshot version")
+    return (
+        f"Schema {version}. Verified today's encrypted restore with the external key."
+    )
 
 
 def daily(db):
@@ -214,19 +294,28 @@ def daily(db):
     if root.is_symlink() or root.is_junction():
         raise ValueError("Unsafe backup directory")
     day = int(time.time() // DAY)
-    dest = root / f"auto-{day}.wnx"
-    if dest.exists():
-        unpack(dest, secret)
-    else:
-        archive(db, dest, secret)
+    with closing(vault.connect(db)) as c:
+        version = check_db(c)
+    dest = snapshot_path(db, secret, day, version)
+    if dest.is_symlink():
+        raise ValueError("Unsafe daily backup path")
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=root) as td:
+            staged = archive(db, Path(td) / "snapshot.wnx", secret)
+            if verify_restore(staged, secret) != version:
+                raise ValueError("Snapshot version changed")
+            staged.rename(dest)
+    elif verify_restore(dest, secret) != version:
+        raise ValueError("Wrong daily backup version")
     for old in root.glob("auto-*.wnx"):
-        ident = old.stem[5:]
-        if (
-            not ident.isdecimal()
-            or int(ident) > day - 30
-            or old.is_symlink()
-            or not old.is_file()
+        ident = old.stem[5:].split("-", 1)[0]
+        if not ident.isdecimal() or len(ident) > 10:
+            continue
+        if old.stem != "auto-" + ident and not any(
+            old == snapshot_path(db, secret, ident, v) for v in range(2, version + 1)
         ):
+            continue
+        if int(ident) > day - 30 or old.is_symlink() or not old.is_file():
             continue
         if old.stat().st_mtime > time.time() - 30 * DAY:
             continue
@@ -243,6 +332,8 @@ def cli():
     commands = parser.add_subparsers(dest="action", required=True)
     for name, args in {
         "setup": ["key"],
+        "rotate": ["key", "new_key"],
+        "check": ["key"],
         "backup": ["file"],
         "restore": ["file", "key", "target"],
         "verify": ["file", "key"],
@@ -267,6 +358,10 @@ def cli():
         return drill(args.file, args.key)
     if not config(db).is_file():
         raise ValueError("Run setup first")
+    if args.action == "check":
+        return check_daily(db, args.key)
+    if args.action == "rotate":
+        return rotate(db, args.key, args.new_key)
     if args.action == "daily":
         return daily(db)
     secret = vault.reveal(config(db).read_bytes())

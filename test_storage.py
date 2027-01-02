@@ -13,7 +13,7 @@ class StorageTests(unittest.TestCase):
         self.addCleanup(setattr, server, "DB", server.DB)
         server.DB = str(self.path)
 
-    def test_upgrade_five(self):
+    def seed_five(self):
         vault.initialize(server.DB)
         server.baseline()
         with closing(server.db()) as c, c:
@@ -31,8 +31,19 @@ class StorageTests(unittest.TestCase):
             c.execute("insert into sessions values('old','a',unixepoch()+300)")
             c.execute("insert into requests(sender,recipient) values('b','a')")
             c.execute("insert into entries(owner,body) values('b','Private draft')")
+
+    def test_upgrade_five(self):
+        self.seed_five()
         server.init()
         server.init()
+        backups = list(self.path.parent.glob("*.dpapi.bak"))
+        self.assertEqual(len(backups), 1)
+        old = vault.restore(backups[0], self.path.with_name("previous.db"))
+        with closing(vault.connect(old)) as saved:
+            self.assertEqual(saved.execute("pragma user_version").fetchone()[0], 5)
+            self.assertEqual(
+                saved.execute("select body from entries").fetchone()[0], "Private draft"
+            )
         with closing(server.db()) as c:
             self.assertEqual(c.execute("pragma user_version").fetchone()[0], 6)
             self.assertFalse(c.execute("select * from sessions").fetchone())
@@ -42,6 +53,37 @@ class StorageTests(unittest.TestCase):
             )
             self.assertEqual(
                 c.execute("select body from entries").fetchone()[0], "Private draft"
+            )
+            vault.verify(c)
+
+    def test_migration_stops_on_backup_or_validation_failure(self):
+        from unittest.mock import patch
+
+        self.seed_five()
+        with patch.object(
+            vault, "save_new", side_effect=OSError("no space")
+        ), self.assertRaises(OSError):
+            server.init()
+        real_verify = vault.verify
+
+        def reject_new(c):
+            if c.execute("pragma user_version").fetchone()[0] == 6:
+                raise ValueError("incomplete")
+            real_verify(c)
+
+        with patch.object(vault, "verify", side_effect=reject_new), self.assertRaises(
+            ValueError
+        ):
+            server.init()
+        with closing(server.db()) as c:
+            self.assertEqual(c.execute("pragma user_version").fetchone()[0], 5)
+            self.assertEqual(
+                c.execute("select count(*) from sessions").fetchone()[0], 1
+            )
+            self.assertFalse(
+                c.execute(
+                    "select 1 from sqlite_master where name='staff_keys'"
+                ).fetchone()
             )
             vault.verify(c)
 

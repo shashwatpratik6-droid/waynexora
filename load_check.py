@@ -1,5 +1,6 @@
 """One minute of mixed traffic on a temporary loopback service. No target URL."""
 
+import http.client
 import json
 import secrets
 import threading
@@ -35,6 +36,19 @@ class MixedTraffic(test_service.ServiceTest):
         start = threading.Barrier(count, timeout=30)
 
         def client(i):
+            # Reuse one HTTP connection per account. Opening a socket for every
+            # read can exhaust the Windows client's ephemeral ports.
+            with closing(
+                http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            ) as conn:
+                return exercise(i, conn)
+
+        def exercise(i, conn):
+            def send(method="GET", path="/api/state", headers=None, data=None):
+                conn.request(method, path, data, headers or {})
+                with conn.getresponse() as response:
+                    return response.status, response.read()
+
             headers = {
                 "Cookie": "wn=" + keys[i],
                 "Origin": server.ORIGIN,
@@ -49,7 +63,7 @@ class MixedTraffic(test_service.ServiceTest):
             next_write = 0
             while True:
                 before = time.monotonic()
-                code, body, _ = self.send(headers=headers)
+                code, body = send(headers=headers)
                 elapsed.append(time.monotonic() - before)
                 self.assertEqual(code, 200)
                 state = json.loads(body)
@@ -62,7 +76,7 @@ class MixedTraffic(test_service.ServiceTest):
                     headers["X-Session"] = state["binding"]
                     joined = not joined
                     before = time.monotonic()
-                    code, _, _ = self.send(
+                    code, _ = send(
                         "POST",
                         "/api/group",
                         headers,

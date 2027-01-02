@@ -110,6 +110,52 @@ class Recovery(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(unrelated.exists())
 
+    def test_rotate_and_check(self):
+        old = portable.daily(self.db)
+        new_key = self.root / "new.key"
+        with self.assertRaises(InvalidToken):
+            portable.rotate(self.db, self.db, new_key)
+        self.assertFalse(new_key.exists())
+        initial = portable.rotate(self.db, self.key, new_key)
+        portable.drill(initial, new_key)
+        with self.assertRaises(InvalidToken):
+            portable.drill(initial, self.key)
+        with self.assertRaises(ValueError):
+            portable.check_daily(self.db, new_key)
+        current = portable.daily(self.db)
+        self.assertNotEqual(current, old)
+        portable.drill(old, self.key)
+        self.assertIn("Verified", portable.check_daily(self.db, new_key))
+        with self.assertRaises(InvalidToken):
+            portable.check_daily(self.db, self.key)
+        current.write_bytes(current.read_bytes()[:-1])
+        with self.assertRaises(InvalidToken):
+            portable.check_daily(self.db, new_key)
+
+    def test_rotation_rollback(self):
+        original = portable.config(self.db).read_bytes()
+        for stage in ("drill", "os.replace"):
+            with patch(
+                "portable." + stage, side_effect=OSError("unavailable")
+            ), self.assertRaises(OSError):
+                portable.rotate(self.db, self.key, self.root / (stage + ".key"))
+            self.assertEqual(original, portable.config(self.db).read_bytes())
+        portable.drill(portable.daily(self.db), self.key)
+
+    def test_daily_requires_drill_before_pruning(self):
+        old = portable.daily(self.db)
+        os.utime(old, (1, 1))
+        later = time.time() + 31 * portable.DAY
+        with patch("portable.time.time", return_value=later):
+            with patch.object(
+                portable, "verify_restore", side_effect=ValueError("failed")
+            ), self.assertRaises(ValueError):
+                portable.daily(self.db)
+            self.assertTrue(old.is_file())
+            self.assertEqual(list(old.parent.glob("*.wnx")), [old])
+            portable.daily(self.db)
+            self.assertFalse(old.exists())
+
     def test_live_backup(self):
         def write(i):
             with closing(server.db()) as c, c:
