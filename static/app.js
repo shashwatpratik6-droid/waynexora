@@ -23,6 +23,9 @@ const paths = {
     "M15 21v-2a6 5 0 0 0-12 0v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 3 0 7M18 15q4 1 4 6",
   lock: "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 15v2",
   arrow: "M4 12h16m-6-6 6 6-6 6",
+  menu: "M3 6h18M3 12h18M3 18h18",
+  close: "M5 5l14 14M5 19L19 5",
+  chat: "M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 9h8M8 13h5",
   spark: "M12 2Q13 11 22 12 13 13 12 22 11 13 2 12 11 11 12 2",
 };
 const icon = (k) =>
@@ -81,7 +84,19 @@ const select = (label, name, list, val) =>
   list
     .map(
       (x) =>
-        "<option " + (x === val ? "selected" : "") + ">" + esc(x) + "</option>",
+        '<option value="' +
+        esc(x) +
+        '" ' +
+        (x === val ? "selected" : "") +
+        ">" +
+        esc(
+          name === "visibility"
+            ? x === "private"
+              ? "Private"
+              : "Community"
+            : x,
+        ) +
+        "</option>",
     )
     .join("") +
   "</select></label>";
@@ -98,27 +113,66 @@ const form = (a, html, label, id = "") =>
 const prefs = (t = topic, g = goal) =>
   '<div class="row">' +
   select("Topic", "topic", S.topics, t) +
-  select("What support would help?", "goal", S.goals, g) +
+  select("What kind of support would help?", "goal", S.goals, g) +
   "</div>";
-const title = (t, p = "") => "<h1>" + t + "</h1><p>" + p + "</p>";
+const title = (t, p = "") =>
+  "<h1>" + t + "</h1>" + (p ? "<p>" + p + "</p>" : "");
 const privacy =
-  "Leave out names, contact details, links and anything that could identify someone.";
+  "Leave out names, contact details, links and anything else that could identify you or someone else.";
+const rulesText =
+  "<p>" +
+  privacy +
+  " Listen first and ask before giving advice. Respect boundaries and keep other people’s stories private.</p>" +
+  "<p>Don’t harass others, share graphic content, give medical instructions or ask to meet outside the platform. Report harmful content and block unwanted contact.</p>" +
+  "<p>Moderators can reject posts. Administrators can suspend accounts. You can appeal in My space.</p>";
+const caseName = (kind) =>
+  ({ appeal: "Appeal", entry: "Post report", message: "Message report" })[
+    kind
+  ] || kind;
+const caseStatus = (status) =>
+  ({
+    open: "Open",
+    resolve: "Resolved",
+    dismiss: "Dismissed",
+    suspend: "Account suspended",
+    restore: "Account restored",
+  })[status] || status;
+const metricName = (key) => {
+  const [field, answer] = key.split(" / ");
+  const totals = {
+    onboarding: "Accounts created",
+    submission: "Entries submitted",
+    request: "Chats requested",
+    accepted: "Chat requests accepted",
+    helpful: "Students who found the pilot helpful",
+  };
+  const questions = {
+    vote: "Would use Waynexora",
+    helpful: "Found Waynexora helpful",
+    again: "Would return",
+    actions: "Actions taken",
+    followup: "Requested a check-in",
+  };
+  if (!answer) return totals[field] || key;
+  const value = field === "followup" ? (answer === "1" ? "Yes" : "No") : answer;
+  return (questions[field] || field) + " · " + value;
+};
 const help = () =>
   '<aside aria-label="Urgent help">In immediate danger in India? Call <a href="tel:112">112</a>.' +
   (S.line
     ? ' For mental health support, call Tele-MANAS at <a href="tel:14416">14416</a>.'
     : "") +
-  " Elsewhere, contact local emergency services. This pilot is not monitored live. A response is never guaranteed.</aside>";
+  " Outside India, contact your local emergency services. No one monitors this pilot in real time. You may not get a reply.</aside>";
 function home() {
   return (
     '<section class="hero"><canvas aria-hidden="true"></canvas><div class="copy"><small>' +
     icon("spark") +
-    ' STUDENT PEER SUPPORT</small><h1>Real people.<br>Shared experience.<br><em>A way forward.</em></h1><p>Talk to students who’ve been through something similar. Share at your own pace, without using your real name.</p><div class="actions">' +
+    ' STUDENT PEER SUPPORT</small><h1>Real people.<br>Shared experiences.<br><em>A way forward.</em></h1><p>Talk to students who’ve been through something similar. Share at your own pace using an alias.</p><div class="actions">' +
     b("Get started " + icon("arrow"), "write", "primary") +
     b("How it works", "how", "outline") +
     '</div><div class="note">' +
     icon("lock") +
-    ' Private by default &nbsp; · &nbsp; 18+ student pilot</div></div></section><section class="cards">' +
+    ' Private by default · For students aged 18+</div></div></section><section class="cards">' +
     [
       [
         "write",
@@ -127,13 +181,13 @@ function home() {
       ],
       [
         "book",
-        "Read experiences",
+        "Read student stories",
         "Explore what helped other students through tough times.",
       ],
       [
         "people",
         "Find a peer",
-        "Connect with someone who understands your situation.",
+        "Look for a student who’s faced a similar challenge.",
       ],
     ]
       .map(([k, t, p]) =>
@@ -171,7 +225,7 @@ function writer() {
       story
         ? "Share an experience"
         : reply
-          ? "Reply to the group"
+          ? "Reply to the discussion"
           : "Express yourself",
       privacy,
     ) +
@@ -192,7 +246,7 @@ function writer() {
         (reply
           ? ""
           : field(
-              "Institution (optional, always private)",
+              "College or university (optional, hidden from peers)",
               "campus",
               e.campus,
               80,
@@ -204,18 +258,22 @@ function writer() {
               ["private", "community"],
               e.visibility,
             )) +
-        "<p>Review your words before submitting. Deleting a discussion also deletes its replies. Community posts go to moderators first. Editing a post removes it from view until reviewed again.</p>" +
+        '<div class="permissions"' +
+        (reply || e.visibility === "community" ? "" : " hidden") +
+        ">" +
+        "<p>Moderators review community posts before they appear. If you edit a post, it stays hidden until it’s approved again. Deleting a post also removes its replies.</p>" +
         check(
-          "I agree to share this with the community under my alias. Required for community posts only.",
+          "I agree to share this with the community under my alias.",
           "consent",
-          reply,
+          reply || e.visibility === "community",
         ) +
         (story
           ? check(
-              "Allow my “What helped” excerpt to be sent to OpenAI for the guide after approval.",
+              "If my story is approved, the guide may send an excerpt from my answer to “What helped?” to OpenAI.",
               "ai",
             )
-          : ""),
+          : "") +
+        "</div>",
       "Save " + (story ? "experience" : reply ? "reply" : "entry"),
       e.id,
     )
@@ -226,7 +284,16 @@ function body(e) {
     "<small>" +
     esc(e.topic) +
     " · " +
-    esc(e.status || e.alias) +
+    esc(
+      {
+        pending: "Under review",
+        private: "Private",
+        approved: "Published",
+        rejected: "Rejected",
+      }[e.status] ||
+        e.status ||
+        e.alias,
+    ) +
     "</small><h2>" +
     esc(e.title) +
     "</h2><p>" +
@@ -249,8 +316,8 @@ const secret = (label, name, auto = "current-password") =>
   name +
   '"></label>';
 const newPass = () =>
-  secret("New passphrase • 15 to 128 characters", "password", "new-password") +
-  secret("Repeat passphrase", "repeat", "new-password");
+  secret("New passphrase (15–128 characters)", "password", "new-password") +
+  secret("Confirm your passphrase", "repeat", "new-password");
 const otp = (required) =>
   "<label>Authenticator code" +
   (required ? "" : " (if enabled)") +
@@ -280,7 +347,8 @@ function security() {
         (me.sessions === 1 ? "" : "s") +
         ". Inactive sessions close after " +
         (me.role === "member" ? "30" : "15") +
-        " minutes. Security changes close your other sessions. Use a fresh authenticator code for each change.",
+        " minutes. Security changes sign you out on other devices." +
+        (me.mfa ? " Use a new authenticator code for each change." : ""),
     ) +
     (me.legacy
       ? empty(
@@ -297,7 +365,7 @@ function security() {
       ? ""
       : (me.mfa
           ? empty(
-              "Two-step sign-in is enabled. Keep your authenticator backed up.",
+              "Two-step sign-in is enabled. Keep a secure backup of your authenticator.",
             ) +
             (me.passkey
               ? empty("Review passkey registered.")
@@ -308,22 +376,27 @@ function security() {
                 : control(
                     "Add a review passkey",
                     "register-begin",
-                    "<p>For prospective moderators and admins only. Use a fresh authenticator code and confirm on your device.</p>",
+                    "<p>For future moderators and administrators only. Enter a new authenticator code, then confirm on your device.</p>",
                     "Register passkey",
                   ))
           : control(
               "Enable two-step sign-in",
               "enroll",
-              "<p>Use a time-based authenticator app. Required for moderators and admins.</p>",
+              "<p>Use an authenticator app that generates time-based codes. All moderators and administrators need one.</p>",
               "Set up authenticator",
             )) +
         control(
           "Replace recovery code",
           "rotate",
           "<p>Your old recovery code will stop working.</p>",
-          "Create replacement",
+          "Generate a new recovery code",
         )) +
-    control("Sign out other sessions", "revoke", "", "Sign out others") +
+    control(
+      "Sign out on other devices",
+      "revoke",
+      "",
+      "Sign out everywhere else",
+    ) +
     "<article><h2>Recent activity</h2>" +
     S.security
       .map((x) => "<p>" + esc(x.event) + " · " + esc(x.at) + " UTC</p>")
@@ -385,10 +458,9 @@ function updateChats(requests) {
   const previous = S.requests;
   S.requests = requests;
   if (page !== "chat") {
-    const tab = $("[data-to=chat]");
-    if (tab) {
+    for (const tab of document.querySelectorAll('header [data-to="chat"]')) {
       tab.classList.add("updated");
-      tab.title = "Chat activity";
+      tab.title = "New chat activity";
     }
     return;
   }
@@ -456,9 +528,9 @@ function thread(r) {
     "</p>" +
     (r.status === "pending"
       ? r.paused
-        ? empty("This request is paused pending helper approval.")
+        ? empty("This request is on hold until the helper is approved.")
         : r.outgoing
-          ? "<p>Waiting for consent</p>"
+          ? "<p>Waiting for your peer to accept</p>"
           : b("Accept", "accepted", "primary", r.id) +
             b("Decline", "declined", "outline", r.id)
       : (r.more ? b("Earlier messages", "older", "outline", r.id) : "") +
@@ -468,14 +540,21 @@ function thread(r) {
         r.messages.map(bubble).join("") +
         "</div>" +
         (r.paused
-          ? empty("Messaging is paused pending helper approval.")
+          ? empty("Messages are on hold until the helper is approved.")
           : form(
               "message",
               field("Message", "body", "", 1000),
               "Send",
               r.id,
             ))) +
-    b("Withdraw", "closed", "quiet", r.id) +
+    (r.status === "pending" && !r.outgoing && !r.paused
+      ? ""
+      : b(
+          r.status === "pending" ? "Cancel request" : "End chat",
+          "closed",
+          "quiet",
+          r.id,
+        )) +
     b("Block", "block", "quiet", r.id) +
     "</article>"
   );
@@ -483,14 +562,17 @@ function thread(r) {
 function threads() {
   return (
     S.requests.map(thread).join("") ||
-    empty("No open chats. Both peers must agree before messaging.")
+    empty(
+      "No open chats. You can start messaging once your peer accepts the request.",
+    )
   );
 }
 function chat() {
   return (
     title(
       "My chats",
-      "Closing or blocking ends contact permanently for this pilot. " + privacy,
+      "If you end a chat or block someone, you can’t reconnect during this pilot. " +
+        privacy,
     ) +
     '<div class="row"><span id="connection" role="status">' +
     esc(connection) +
@@ -547,7 +629,7 @@ function screen() {
       return (
         title(
           "Your own space",
-          "We’ll make a public alias for you. No email or real name needed. Use fictional details for this pilot.",
+          "We’ll give you an alias to use with other students. You don’t need an email address or your real name. Use fictional details during this pilot.",
         ) +
         form(
           "join",
@@ -557,7 +639,9 @@ function screen() {
               "adult",
               true,
             ) +
-            b("Read guidelines", "rules"),
+            "<details><summary>Read the community guidelines</summary>" +
+            rulesText +
+            "</details>",
           "Create my space",
         ) +
         b("Already joined? Sign in", "login")
@@ -566,11 +650,11 @@ function screen() {
       return (
         title(
           "Welcome back",
-          "Use your Peer alias and passphrase. If you enabled an authenticator, enter a fresh code each time.",
+          "Enter your alias and passphrase. If you turned on two-step sign-in, enter a new code from your authenticator app.",
         ) +
         form(
           "login",
-          '<label>Peer alias<input name="alias" autocomplete="username" required maxlength="40"></label>' +
+          '<label>Peer alias<input name="alias" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="40"></label>' +
             secret("Passphrase", "password") +
             otp(false),
           "Continue",
@@ -581,7 +665,7 @@ function screen() {
     case "legacy":
       return (
         title(
-          "Sign in with a legacy key",
+          "Sign in with an older key",
           "After signing in, set a passphrase in Account security to get a recovery code.",
         ) + form("login", secret("Private sign-in key", "key"), "Continue")
       );
@@ -589,7 +673,7 @@ function screen() {
       return (
         title(
           "Recover your account",
-          "Use the recovery code you saved when you joined. All previous sessions will close and you’ll get a new recovery code. If you enabled an authenticator you also need its current code.",
+          "Enter your most recent recovery code. If you use two-step sign-in, you’ll also need a current authenticator code. Resetting your passphrase signs you out everywhere else and gives you a new recovery code.",
         ) +
         form(
           "recover",
@@ -598,13 +682,13 @@ function screen() {
             newPass(),
           "Reset passphrase",
         ) +
-        b("Back to sign in", "login")
+        b("Return to sign-in", "login")
       );
     case "key":
       return (
         title(
           "Save your recovery code",
-          "Keep your alias with your passphrase. Store the recovery code separately, somewhere safe offline. It works once and is shown only here.",
+          "Save your alias and passphrase. Keep this one-time recovery code somewhere safe offline, separate from your passphrase. You won’t see it again.",
         ) +
         "<article><h2>" +
         esc(S.me.alias) +
@@ -617,7 +701,7 @@ function screen() {
       return (
         title(
           "Connect an authenticator",
-          "Add a time-based account in your authenticator app. Enter this setup key manually and save a secure backup. This setup expires in ten minutes. You’ll need your authenticator even for account recovery.",
+          "Enter this setup key in your authenticator app and choose time-based codes. Save a secure backup. Finish setup within 10 minutes. You’ll need the app to sign in or recover your account.",
         ) +
         "<code>" +
         esc(result.seed) +
@@ -648,18 +732,20 @@ function screen() {
           ? form(
               "checkin",
               select(
-                "One-week check-in • Has anything you tried here helped?",
+                "One week later, has anything you tried here helped?",
                 "answer",
                 ["Skip", "Yes", "No", "Not sure"],
               ),
               "Finish check-in",
             )
           : "") +
+        '<div class="buttons">' +
         b("New entry", "write", "primary") +
         b("Account security", "security", "outline") +
+        "</div>" +
         (S.me.legacy
           ? empty(
-              "Upgrade your old key in Account security to set up recovery.",
+              "Go to Account security and set a passphrase to get a recovery code.",
             )
           : "") +
         (S.mine
@@ -671,27 +757,30 @@ function screen() {
               b("Delete", "delete-entry", "quiet", e.id) +
               "</article>",
           )
-          .join("") || "<p>Your private entries will appear here.</p>") +
+          .join("") ||
+          "<p>Your private entries and community posts will appear here.</p>") +
         account()
       );
     case "how":
       return (
         title(
           "How it works",
-          "Create a private space with a generated alias. Write privately or send a post for review. Choose a topic and the kind of support you want. A peer must accept before either of you can send messages. This adult pilot is for testing with fictional details. It is not a clinical or emergency service.",
-        ) + b("Get started", "write", "primary")
+          "This pilot is for students aged 18 and over. Use fictional details. It does not provide medical care or emergency help.",
+        ) +
+        "<ol><li>Create a space. We’ll give you an alias so you can keep your name private.</li><li>Write a private entry or submit a community post for review.</li><li>Choose a topic and the kind of support you want. Send a chat request to a peer. You can both start messaging once they accept.</li></ol>" +
+        b("Get started", "write", "primary")
       );
     case "privacy":
-      return title(
-        "Privacy",
-        "Your alias hides your name from peers. It does not make you untraceable. Local operators can access stored data. Private entries and campus details stay out of community feeds and AI requests. Reported messages can be reviewed. Activity counts use a browser cookie and account events. Closed chat messages are cleared after 30 days. Delete your account in My space. Backups may persist up to 30 days under the pilot policy.",
+      return (
+        title(
+          "Privacy",
+          "Your alias hides your name from peers. The people who run the pilot can access stored data, and moderators can review reported messages.",
+        ) +
+        "<h2>What stays private</h2><p>We keep your private entries and college details out of community posts and AI requests. We use a browser cookie and account activity to count visits and interactions.</p>" +
+        "<h2>How long we keep data</h2><p>We clear messages 30 days after a chat closes. To delete your account, open My space and choose Account security. Our policy allows backups to remain for up to 30 days.</p>"
       );
     case "rules":
-      return title(
-        "Community guidelines",
-        privacy +
-          " Listen first. Ask before giving suggestions. Respect boundaries and keep shared stories confidential. No harassment, graphic content, medical instructions or requests to meet off-platform. Report concerns and block unwanted contact. Moderators can reject posts or suspend accounts. Appeal in My space.",
-      );
+      return title("Community guidelines") + rulesText;
     default:
       return more();
   }
@@ -700,17 +789,29 @@ function render() {
   let u = S.me;
   $("header").innerHTML =
     b("<i></i>Waynexora", "home", "logo") +
-    "<nav>" +
+    '<div class="account-links">' +
+    (u
+      ? '<button class="mobile-chat" data-to="chat" aria-label="Chat">' +
+        icon("chat") +
+        "</button>" +
+        b("My space", "mine", "outline")
+      : b("Sign in", "login") +
+        b("Join the pilot", "join", "primary desktop-join")) +
+    '<button id="menu-toggle" aria-label="Menu" aria-controls="navigation" aria-expanded="false">' +
+    icon("menu") +
+    "</button></div>" +
+    '<nav aria-label="Main" id="navigation">' +
     (u ? link("Write", "write") : link("How it works", "how")) +
     link("Experiences", "book") +
     link("Find a peer", "people") +
     link("Communities", "groups") +
-    (u ? link("Chat", "chat") + link("Guide", "guide") : "") +
-    "</nav><div>" +
     (u
-      ? b("My space", "mine", "outline")
-      : b("Sign in", "login") + b("Join pilot", "join", "primary")) +
-    "</div>";
+      ? link("Chat", "chat") + link("Guide", "guide")
+      : b("Join the pilot", "join", "primary mobile-join")) +
+    "</nav>";
+  for (const button of document.querySelectorAll("header [data-to]")) {
+    if (button.dataset.to === page) button.setAttribute("aria-current", "page");
+  }
   $("footer").innerHTML =
     b("Privacy", "privacy") +
     b("Guidelines", "rules") +
@@ -726,8 +827,13 @@ function render() {
     !["security", "key", "remove", "pair", "help"].includes(page)
       ? title("Account suspended") + account()
       : page === "help"
-        ? help()
+        ? title("Urgent help") + help()
         : screen();
+  document.title =
+    page === "home"
+      ? "Waynexora | Student peer support"
+      : (main.querySelector("h1")?.textContent || "Urgent help") +
+        " | Waynexora";
   if ($("canvas")) orbit($("canvas"));
   document
     .querySelectorAll(".log")
@@ -751,8 +857,14 @@ async function api(a, d) {
             body: JSON.stringify(d),
           }
         : {},
-    ),
-    out = await r.json();
+    ).catch(() => {
+      throw Error(
+        "We couldn’t reach Waynexora. Check your connection and try again.",
+      );
+    }),
+    out = await r.json().catch(() => {
+      throw Error("We couldn’t load the response. Please try again.");
+    });
   if (
     !r.ok &&
     [
@@ -768,7 +880,7 @@ async function api(a, d) {
     r.status === 403
   )
     throw Error(
-      "Check your credentials. If you use an authenticator, wait for a fresh code.",
+      "Check your sign-in details. If you use an authenticator, wait for a new code and try again.",
     );
   if (!r.ok) throw Error(out.error || "Please try again.");
   return out;
@@ -778,7 +890,9 @@ function lockReview() {
   if (page !== "review") return;
   S.me.staff_verified = false;
   go("mine");
-  notice("Review access expired. Open Review to verify again.");
+  notice(
+    "Your review session has expired. Open Review to verify your identity again.",
+  );
 }
 function go(to) {
   clearTimeout(reviewTimer);
@@ -882,7 +996,7 @@ async function send(a, d) {
   }
   if (a === "message") {
     if (r.held) {
-      notice("Message not sent. See urgent help below.");
+      notice("Your message wasn’t sent. See Urgent help below.");
       return;
     }
     const area = $("#thread" + d.id + " textarea");
@@ -927,11 +1041,42 @@ async function send(a, d) {
   if (r.urgent && a !== "guide" && a !== "message" && a !== "flag") {
     notice(r.held ? "Message not sent. Please use urgent help." : "");
     main.insertAdjacentHTML("afterbegin", help());
-  } else if (r.held) notice("Message not sent. See urgent help below.");
+  } else if (r.held) notice("Your message wasn’t sent. See Urgent help below.");
   else if (!["join", "login", "logout", "guide", "delete-account"].includes(a))
     notice("Saved.");
 }
+function toggleMenu(open) {
+  const button = $("#menu-toggle");
+  if (!button) return;
+  button.setAttribute("aria-expanded", String(open));
+  button.innerHTML = icon(open ? "close" : "menu");
+  $("#navigation").classList.toggle("open", open);
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("#navigation.open")) {
+    toggleMenu(false);
+    $("#menu-toggle").focus();
+  }
+});
+matchMedia("(max-width: 700px)").addEventListener("change", () =>
+  toggleMenu(false),
+);
+document.addEventListener("change", (event) => {
+  if (!event.target.matches('[name="visibility"]')) return;
+  const form = event.target.form;
+  const shared = event.target.value === "community";
+  form.querySelector(".permissions").hidden = !shared;
+  form.elements.consent.required = shared;
+  if (!shared)
+    for (const box of form.querySelectorAll(".permissions input"))
+      box.checked = false;
+});
 document.addEventListener("click", async (ev) => {
+  if (ev.target.closest("#menu-toggle")) {
+    toggleMenu(!$("#navigation.open"));
+    return;
+  }
+  if ($("#navigation.open")) toggleMenu(false);
   let el = ev.target.closest("[data-to]");
   if (!el) return;
   let a = el.dataset.to,
@@ -951,7 +1096,9 @@ document.addEventListener("click", async (ev) => {
     }
     if (a === "logout") return await send(a, {});
     if (a.startsWith("delete-")) {
-      if (confirm("Permanently delete this and associated data?"))
+      if (
+        confirm("Delete this entry and all its replies? You can’t undo this.")
+      )
         await send(a, { id, confirm: true });
       return;
     }
@@ -982,7 +1129,7 @@ document.addEventListener("submit", async (ev) => {
     (d.ai || d.consent)
   ) {
     notice(
-      "Choose community to share, or clear the permissions to save privately.",
+      "Choose Community to share this, or clear the sharing options to save it privately.",
     );
     return;
   }
@@ -990,7 +1137,7 @@ document.addEventListener("submit", async (ev) => {
     a === "entry" &&
     (d.visibility === "community" || edit.kind === "reply") &&
     !confirm(
-      "Submit for community review?\n\n" +
+      "Send this to the moderators for review?\n\n" +
         [d.title, d.body, d.helped, d.unhelpful, d.lesson, d.boundaries]
           .filter(Boolean)
           .join("\n\n"),
@@ -1040,7 +1187,7 @@ function account() {
     "<article>" +
     b("Share feedback", "feedback", "outline") +
     b("Sign out", "logout") +
-    b("Account security", "security", "outline") +
+    (S.me.suspended ? b("Account security", "security", "outline") : "") +
     (S.me.suspended || S.mine?.some((e) => e.status === "rejected")
       ? form(
           "appeal",
@@ -1049,7 +1196,14 @@ function account() {
         )
       : "") +
     S.cases
-      .map((c) => "<p>" + esc(c.kind) + " · " + esc(c.status) + "</p>")
+      .map(
+        (c) =>
+          "<p>" +
+          esc(caseName(c.kind)) +
+          " · " +
+          esc(caseStatus(c.status)) +
+          "</p>",
+      )
       .join("") +
     "</article>"
   );
@@ -1083,7 +1237,13 @@ async function fetchPosts(parent = null, button = null) {
     target.insertAdjacentHTML(
       "beforeend",
       data.items.map(post).join("") ||
-        empty("No approved posts match. Try another topic."),
+        empty(
+          parent
+            ? "There are no approved replies yet."
+            : query
+              ? "No approved posts match your search. Try another keyword."
+              : "There are no approved posts on this topic yet.",
+        ),
     );
     if (data.more) {
       target.dataset.cursor = data.items.at(-1).id;
@@ -1112,7 +1272,12 @@ function post(e) {
     body(e) +
     (e.sample
       ? "Fictional example"
-      : "Post #" + e.id + " · " + e.hearts + " supporting") +
+      : (e.parent ? "Reply #" : "Post #") +
+        e.id +
+        " · " +
+        (e.hearts === 1
+          ? "1 person showed support"
+          : e.hearts + " people showed support")) +
     " " +
     actions +
     (page === "groups" && !e.parent
@@ -1151,12 +1316,13 @@ function more() {
         title(
           group ? "Communities" : "Experiences",
           group
-            ? "Read approved discussions by topic. Join to reply. Posts wait for review."
+            ? "Browse discussions by topic. Join a community to reply. Moderators review posts and replies before they appear."
             : u
-              ? "Stories are shared by alias. Samples are fictional."
+              ? "Students share their stories under aliases. Examples are fictional."
               : "Sign in to read approved stories. These examples are fictional.",
         ) +
         search() +
+        '<div class="buttons">' +
         (group
           ? b(
               (S.groups.includes(topic) ? "Leave " : "Join ") + esc(topic),
@@ -1164,9 +1330,10 @@ function more() {
               "outline",
             ) + b("Write a post", "post", "primary")
           : b("Share an experience", "story", "primary")) +
+        "</div>" +
         (u ? '<div id="posts" aria-live="polite">Loading posts…</div>' : "") +
         (list.map(post).join("") ||
-          (!u ? empty("No sample for this topic.") : ""))
+          (!u ? empty("There’s no example for this topic yet.") : ""))
       );
     }
     case "people": {
@@ -1179,7 +1346,7 @@ function more() {
       return (
         title(
           "Find a peer",
-          "Matches share both your topic and support preference. Peers list themselves for one hour. They may not reply. Private notes are never sent. A declined or closed connection cannot reopen.",
+          "Choose a topic and the support you’d like. Peers who match your choices appear here for one hour. They won’t see your private entries and may not reply. You can’t reopen a declined request or a closed chat.",
         ) +
         form("filter", prefs(), "Find matches") +
         (list
@@ -1200,7 +1367,7 @@ function more() {
             "No matching peers are listed right now. You can read experiences or check back later.",
           )) +
         b("My chats", "chat", "outline") +
-        "<details><summary>Offer peer support</summary><p>Listen without judging. Reflect what you heard. Ask permission before suggestions and avoid medical advice. Keep details private. For immediate danger, suggest emergency services. End the chat and report harmful messages.</p>" +
+        "<details><summary>Offer peer support</summary><p>Listen without judging. Check that you’ve understood, and ask before offering suggestions. Respect privacy and avoid giving medical advice. If someone is in immediate danger, encourage them to contact emergency services. End the chat and report harmful messages.</p>" +
         (u.until_at > Date.now() / 1000
           ? b("Stop listing me", "stop", "outline")
           : "") +
@@ -1210,7 +1377,7 @@ function more() {
             )
           : form(
               "helper",
-              select("Topic you’ve experienced", "topic", S.topics, topic) +
+              select("What have you dealt with?", "topic", S.topics, topic) +
                 select("Support you can offer", "goal", S.goals, goal) +
                 select(
                   "A student feels overwhelmed. What comes first?",
@@ -1238,7 +1405,7 @@ function more() {
       return (
         title(
           "Reflection guide",
-          "What kind of support would you like? Your note stays local for a basic safety check. Only approved stories with permission for guide use appear here. This cannot diagnose or provide treatment.",
+          "Write a short reflection to get a question to think about. The pilot checks your note locally for signs of distress. We only show approved stories that the authors agreed to share with the guide. The guide cannot diagnose or treat a condition.",
         ) +
         (result?.reply
           ? "<article><h2>" +
@@ -1265,7 +1432,7 @@ function more() {
             field("Private reflection", "body", "", 1000) +
             (S.ai
               ? check(
-                  "Let OpenAI select a question using my topic, goal and consented story excerpts.",
+                  "Let OpenAI choose a question using my topic, the support I want and excerpts that other students agreed to share.",
                   "consent",
                 )
               : "<p>Local guide only. External AI is disabled.</p>"),
@@ -1278,7 +1445,8 @@ function more() {
       return (
         title(
           "Pilot feedback",
-          "One response per account. Saving again replaces it. " + privacy,
+          "You can update your feedback at any time. Saving a new response replaces your previous one. " +
+            privacy,
         ) +
         form(
           "vote",
@@ -1289,10 +1457,10 @@ function more() {
             v.vote,
           ) +
             field("Why? (optional)", "reason", v.reason, 500, false) +
-            select("Was it helpful?", "helpful", opt, v.helpful) +
+            select("Was Waynexora helpful?", "helpful", opt, v.helpful) +
             select("Would you return?", "again", opt, v.again) +
             select(
-              "What did you do?",
+              "What have you tried so far?",
               "actions",
               [
                 "Skip",
@@ -1304,7 +1472,7 @@ function more() {
               v.actions,
             ) +
             check(
-              "Show me one optional check-in in My space after seven days.",
+              "Ask me how things are going in My space after seven days.",
               "followup",
               false,
               v.followup,
@@ -1324,7 +1492,7 @@ function more() {
             (c) =>
               "<article><h2>" +
               (c.urgent ? "Urgent · " : "") +
-              esc(c.kind) +
+              esc(caseName(c.kind)) +
               " #" +
               c.id +
               "</h2><p>" +
@@ -1335,11 +1503,11 @@ function more() {
               esc(c.evidence) +
               "</p>" +
               (!c.urgent
-                ? b("Escalate to admin", "escalate", "outline", c.id)
+                ? b("Refer to an administrator", "escalate", "outline", c.id)
                 : "") +
               (!c.urgent || S.metrics
                 ? b("Resolve", "resolve", "outline", c.id)
-                : "Admin review required") +
+                : "An administrator must review this case.") +
               (S.metrics
                 ? c.kind === "appeal"
                   ? b("Restore", "restore", "quiet", c.id)
@@ -1358,7 +1526,7 @@ function more() {
                 b("Reject", "reject", "quiet", e.id) +
                 "</article>",
             )
-            .join("") || empty("Nothing waiting for review.")) +
+            .join("") || empty("There’s nothing to review on this page.")) +
         (S.review_page
           ? b("Previous review page", "review", "outline", S.review_page - 1)
           : "") +
@@ -1366,9 +1534,16 @@ function more() {
           ? b("Next review page", "review", "outline", S.review_page + 1)
           : "") +
         (S.metrics
-          ? "<h2>Pilot activity</h2><p>Unique accounts per step, except browser visits. Counts below five are hidden. Steps can occur independently.</p>" +
+          ? "<h2>Pilot activity</h2><p>Each count represents distinct accounts, except for browser visits. We hide counts below five. Students can take these steps in any order.</p>" +
             Object.entries(S.metrics)
-              .map(([k, n]) => "<p>" + esc(k) + " — " + esc(n) + "</p>")
+              .map(
+                ([k, n]) =>
+                  "<p>" +
+                  esc(metricName(k)) +
+                  " — " +
+                  esc(n === "Suppressed" ? "Hidden" : n) +
+                  "</p>",
+              )
               .join("") +
             b("Export totals", "export", "outline") +
             form(
@@ -1376,7 +1551,7 @@ function more() {
               check("Display Tele-MANAS alongside 112", "show", false, S.line),
               "Update resources",
             ) +
-            "<h2>Recent audit trail</h2>" +
+            "<h2>Recent staff activity</h2>" +
             S.audit
               .map(
                 (x) =>
@@ -1447,26 +1622,31 @@ async function special(a, id) {
     let peer = S.peers[id];
     if (
       !confirm(
-        "Share your alias and request support for " +
-          peer.topic +
-          " (" +
-          peer.goal +
-          ") from " +
+        "Share your alias with " +
           peer.alias +
-          "?",
+          " and ask to chat about “" +
+          peer.topic +
+          "”?\n\nYou chose “" +
+          peer.goal +
+          "”.",
       )
     )
       return true;
     return act(a, peer);
   }
   if (["accepted", "declined", "closed"].includes(a)) {
-    if (a !== "accepted" && !confirm("End this connection permanently?"))
+    if (
+      a !== "accepted" &&
+      !confirm(
+        "End contact with this peer? You won’t be able to reconnect during the pilot.",
+      )
+    )
       return true;
     return act("respond", { id, status: a });
   }
   if (a === "flag" || a === "report") {
     const reason = prompt(
-      "Why are you reporting this? For immediate danger in India, call 112.",
+      "Why are you reporting this? If you’re in immediate danger in India, call 112.",
     );
     if (!reason) return true;
     return act(
@@ -1492,7 +1672,14 @@ async function special(a, id) {
   if (
     ["block", "suspend", "restore", "resolve", "react", "escalate"].includes(a)
   ) {
-    if (a !== "react" && !confirm("Confirm " + a + "?")) return true;
+    const prompts = {
+      block: "Block this peer and end contact permanently?",
+      suspend: "Suspend this account and close its chats?",
+      restore: "Restore access to this account?",
+      resolve: "Mark this case as resolved?",
+      escalate: "Send this case to an administrator for review?",
+    };
+    if (prompts[a] && !confirm(prompts[a])) return true;
     return act(a, { id });
   }
   if (a === "export") {

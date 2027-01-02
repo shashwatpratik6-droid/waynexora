@@ -103,7 +103,13 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright Core and axe-core run against synthetic temporary data on port 8321. Leave that port free. Tests include cross-account denial, consent, stale review, safety escalation, chat limits, blocking, deletion, backup integrity, model payload with a mock, keyboard focus, escaped HTML, widths of 390 and 1440 pixels, and two browser contexts, recovery, a virtual authenticator, paged review, MFA replay rejection, history authorization, encrypted backup restore and check-in retention. No bundling step. The visual is static canvas with a CSS background fallback, so there is no animation to pause.
+Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright Core and axe-core run against synthetic temporary data on port 8321. Leave that port free. Tests include cross-account denial, consent, stale review, safety escalation, chat limits, blocking, deletion, backup integrity, model payload with a mock, keyboard focus, escaped HTML, 12 viewport sizes from 320 to 1440 pixels including landscape layouts, touch emulation, menu navigation, long unbroken messages, recovery, a virtual authenticator, paged review, MFA replay rejection, history authorization, encrypted backup restore and check-in retention. No bundling step. The visual is static canvas with a CSS background fallback, so there is no animation to pause.
+
+## Mobile checks
+
+On phones, open Menu for the main sections. Signed-in students can go straight to Chat or My space from the header. Choose Community in the editor to see sharing options. Switching back to Private clears those choices. The guidelines expand inside the sign-up form so readers can check them without losing what they entered.
+
+The browser suite checks for horizontal overflow, clipped controls, small buttons and form text, and runs accessibility scans. It uses Edge on the local computer. Physical iOS and Android checks with on-screen keyboards and assistive technology are still needed. Keep the server bound to loopback.
 
 ## Release checklist
 

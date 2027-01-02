@@ -33,8 +33,20 @@ const fs = require("node:fs"),
       await p.addInitScript({ path: require.resolve("axe-core/axe.min.js") });
       await p.goto(env.ORIGIN);
       await p.waitForSelector("canvas");
-      p.pressButton = (name) =>
-        p.getByRole("button", { name, exact: true }).first().click();
+      p.pressButton = async (name) => {
+        const button = p.getByRole("button", { name, exact: true }).first();
+        if (
+          !(await button.isVisible()) &&
+          (await p.locator("#menu-toggle").isVisible()) &&
+          (await p
+            .locator("#navigation")
+            .getByRole("button", { name, exact: true, includeHidden: true })
+            .count())
+        ) {
+          await p.locator("#menu-toggle").click();
+        }
+        await button.click();
+      };
       p.joinPilot = async () => {
         await p.pressButton("Get started");
         await p.fill("[name=password]", "synthetic passphrase sample");
@@ -49,6 +61,58 @@ const fs = require("node:fs"),
     }
     const p = await open(1440),
       click = p.pressButton;
+    const sizes = [
+      [320, 568],
+      [360, 800],
+      [390, 844],
+      [430, 932],
+      [568, 320],
+      [700, 720],
+      [701, 760],
+      [768, 1024],
+      [844, 390],
+      [951, 768],
+      [1100, 800],
+      [1440, 900],
+    ];
+    async function layout(name) {
+      const initial = p.viewportSize();
+      for (const [width, height] of sizes) {
+        await p.setViewportSize({ width, height });
+        const errors = await p.evaluate(() => {
+          const issues = [];
+          if (document.documentElement.scrollWidth > innerWidth)
+            issues.push("page overflow");
+          for (const el of document.querySelectorAll(
+            "button,summary,input,select,textarea,code,article,form,.log,h1,h2",
+          )) {
+            if (!el.getClientRects().length) continue;
+            const r = el.getBoundingClientRect();
+            if (r.x < -1 || r.right > innerWidth + 1)
+              issues.push(el.tagName + " outside viewport");
+            if (el.matches("button,summary") && r.height < 44)
+              issues.push(el.textContent + " small tap target");
+            if (
+              el.matches("input,textarea,select") &&
+              parseFloat(getComputedStyle(el).fontSize) < 16
+            )
+              issues.push("small control text");
+            if (
+              el.matches("h1,h2,button,form,article,code,.log") &&
+              el.scrollWidth > el.clientWidth + 1
+            )
+              issues.push(el.tagName + " clipped");
+          }
+          return issues;
+        });
+        assert.deepEqual(
+          errors,
+          [],
+          name + " at " + width + "px: " + errors.join(", "),
+        );
+      }
+      await p.setViewportSize(initial);
+    }
     async function check(name) {
       const result = await p.evaluate(async () => [
         document.body.scrollWidth - window.innerWidth,
@@ -56,6 +120,7 @@ const fs = require("node:fs"),
       ]);
       console.log(name, result);
       assert.deepEqual(result, [0, []]);
+      if (!["desktop", "menu", "passkey"].includes(name)) await layout(name);
     }
     await check("desktop");
     await p.keyboard.press("Tab");
@@ -65,14 +130,69 @@ const fs = require("node:fs"),
     );
     await p.setViewportSize({ width: 390, height: 844 });
     await check("mobile");
+    const phone = await browser.newPage({
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+      viewport: { width: 320, height: 568 },
+    });
+    await phone.goto(env.ORIGIN);
+    await phone.locator("#menu-toggle").tap();
+    await phone.locator("nav [data-to=join]").tap();
+    await phone.locator("[name=password]").fill("synthetic passphrase sample");
+    await phone.locator("summary").tap();
+    await phone.getByText("Listen first", { exact: false }).waitFor();
+    assert.equal(
+      await phone.locator("[name=password]").inputValue(),
+      "synthetic passphrase sample",
+    );
+    assert.equal(
+      await phone.evaluate(() => document.documentElement.scrollWidth),
+      320,
+    );
+    await phone.close();
+    await click("Menu");
+    await check("menu");
+    assert.equal(
+      await p.locator("#menu-toggle").getAttribute("aria-expanded"),
+      "true",
+    );
+    await p.keyboard.press("Escape");
+    assert.equal(
+      await p.evaluate(() => document.activeElement.id),
+      "menu-toggle",
+    );
+    for (const name of [
+      "How it works",
+      "Privacy",
+      "Guidelines",
+      "Urgent help",
+    ]) {
+      await click(name);
+      await check(name);
+    }
+    await click("Waynexora");
     await p.joinPilot();
     await check("write");
+    const permissions = p.locator(".permissions");
+    assert.equal(await permissions.isVisible(), false);
+    await p.selectOption("[name=visibility]", "community");
+    await p.check("[name=consent]");
+    await p.selectOption("[name=visibility]", "private");
+    assert.equal(await p.isChecked("[name=consent]"), false);
+    assert.equal(await permissions.isVisible(), false);
     await p.fill("[name=title]", "Synthetic");
     await p.fill("textarea", "<img src=x onerror=alert(1)>");
     await click("Save entry");
     await p.waitForSelector("article");
     assert.equal(await p.locator("img").count(), 0);
     await check("mine");
+    await click("Menu");
+    await p.locator("nav [data-to=book]").click();
+    await click("Share an experience");
+    await p.selectOption("[name=visibility]", "community");
+    await check("story");
+    await click("My space");
     for (let name of [
       "Experiences",
       "Communities",
@@ -117,7 +237,7 @@ const fs = require("node:fs"),
     await p.check("[name=consent]");
     p.on("dialog", (d) => d.accept());
     await click("Save entry");
-    await p.waitForSelector("text=College life · pending");
+    await p.waitForSelector("text=College life · Under review");
     const q = await open(1280);
     q.on("dialog", (d) => d.accept());
     await q.joinPilot();
@@ -125,7 +245,7 @@ const fs = require("node:fs"),
     await p.waitForSelector("text=Live updates on");
     await q.pressButton("Find a peer");
     await q.pressButton("Request a chat");
-    await q.waitForSelector("text=Waiting for consent");
+    await q.waitForSelector("text=Waiting for your peer to accept");
     await click("Accept");
     await q.waitForSelector("textarea");
     await q.fill("textarea", "draft text");
@@ -139,6 +259,11 @@ const fs = require("node:fs"),
     await q.waitForSelector("text=Reply from test B");
     await p.waitForSelector("text=Reply from test B");
     await check("active chat");
+    const longMessage = "w".repeat(180);
+    await q.fill("[name=body]", longMessage);
+    await q.pressButton("Send");
+    await p.getByText(longMessage).waitFor();
+    await layout("unbroken chat message");
     await q.pressButton("Block");
     await p.waitForSelector("text=No open chats.");
     for (let i = 1; i <= 11; i++) {
@@ -156,6 +281,7 @@ const fs = require("node:fs"),
     await click("Sign out");
     await p.waitForSelector("canvas");
     await click("Sign in");
+    await check("login");
     await click("Recover account");
     await check("recovery");
     await p.fill("[name=recovery]", p.recovery);
@@ -164,6 +290,7 @@ const fs = require("node:fs"),
     await click("Reset passphrase");
     await p.waitForSelector("code");
     assert.notEqual(await p.locator("code").textContent(), p.recovery);
+    await check("recovery code");
     await click("I saved it. Continue");
     await check("security");
     await p.getByText("Enable two-step sign-in").click();
@@ -258,7 +385,9 @@ const fs = require("node:fs"),
       0,
     );
     assert.deepEqual(errors, []);
-    console.log("Browser scenarios passed");
+    console.log(
+      "Browser scenarios passed across " + sizes.length + " viewport sizes",
+    );
   } finally {
     await browser?.close();
     srv.kill();

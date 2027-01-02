@@ -25,7 +25,7 @@ SAMPLES = [
         "id": -1,
         "topic": "College life",
         "title": "Finding my place on campus",
-        "body": "Illustrative example: I joined a small interest group and started by attending one event. It took time to feel comfortable.",
+        "body": "I went to one event at a student club. It took a few more visits before I felt comfortable joining in.",
         "alias": "Sample story",
         "sample": True,
     },
@@ -33,7 +33,7 @@ SAMPLES = [
         "id": -2,
         "topic": "Self-doubt",
         "title": "Starting with one manageable goal",
-        "body": "Illustrative example: I kept a short record of small tasks I completed, rather than comparing myself to everyone else.",
+        "body": "I wrote down one small thing I finished each day. It helped me notice my progress when I started comparing myself with others.",
         "alias": "Sample story",
         "sample": True,
     },
@@ -506,7 +506,7 @@ class Pilot:
             vis = pick(d.get("visibility", "private"), ["private", "community"])
             public = vis == "community"
             if public and d.get("consent") is not True:
-                raise ValueError("Sharing needs your permission.")
+                raise ValueError("Sharing requires your permission. Please confirm that you want to post to the community.")
             parent = None
             if kind == "reply":
                 parent = d.get("parent")
@@ -917,14 +917,14 @@ class Pilot:
         for s in stories:
             s["excerpt"] = json.loads(s.pop("extra"))["helped"][:350]
         prompts = [
-            "Would writing down one thing you wish someone understood feel useful?",
-            "Which part of this experience feels familiar, and what feels different?",
-            "Would you like to pick one small step or talk it through with a trusted person first?",
+            "What’s one thing you wish someone understood about your situation?",
+            "What feels familiar about this experience? What feels different?",
+            "Would you like to choose one small step or talk things through with someone you trust first?",
         ]
         out = dict(stories=stories, reply=prompts[GOALS.index(goal)], model=False)
         if not stories:
             out["reply"] = (
-                "There are too few approved experiences for this topic. Would you prefer to write privately or look for a peer?"
+                "We don’t have enough approved stories on this topic yet. Would you like to write privately or find a peer?"
             )
             return out
         key = model_key()
@@ -1413,7 +1413,7 @@ def application(environ, start_response):
             else "access_denied"
         )
         return request.respond(
-            {"error": "Access denied. Check your sign-in or permissions."}, 403
+            {"error": "You don’t have access. Check that you’re signed in to the right account."}, 403
         )
     except ValueError as exc:
         message = str(exc)
@@ -1423,7 +1423,7 @@ def application(environ, start_response):
         return request.respond({"error": message if safe else "Check your input."}, 400)
     except Exception:
         tally("server_error")
-        return request.respond({"error": "Unable to complete this request."}, 500)
+        return request.respond({"error": "We couldn’t complete your request. Please try again."}, 500)
 
 
 def local_server(port):

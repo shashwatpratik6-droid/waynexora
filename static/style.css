@@ -14,6 +14,9 @@ body {
   margin: 0;
   background: radial-gradient(ellipse at 76% 32%, #25144288, transparent 48%);
   min-height: 100vh;
+  min-height: 100dvh;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
 }
 body > * {
   width: min(88%, 1232px);
@@ -32,7 +35,7 @@ small,
   gap: 16px;
 }
 header {
-  height: 88px;
+  min-height: 88px;
   justify-content: space-between;
   border-bottom: 1px solid #ffffff14;
 }
@@ -44,6 +47,10 @@ a {
 }
 button {
   display: inline-flex;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
   align-items: center;
   justify-content: center;
   gap: 10px;
@@ -151,7 +158,7 @@ h1 {
   font-weight: 600;
 }
 .hero h1 {
-  font-size: clamp(48px, 5.55vw, 80px);
+  font-size: clamp(44px, 5.35vw, 77px);
   margin: 22px 0 24px;
 }
 em {
@@ -303,10 +310,13 @@ label,
 }
 summary {
   cursor: pointer;
+  min-height: 44px;
+  padding-block: 9px;
 }
 #notice:not(:empty) {
   position: sticky;
-  top: 0;
+  top: env(safe-area-inset-top);
+  overflow-wrap: anywhere;
   background: #412c61;
   color: white;
   padding: 12px;
@@ -315,6 +325,8 @@ summary {
 .skip {
   position: absolute;
   left: -200vw;
+  width: fit-content;
+  padding: 12px;
 }
 .skip:focus {
   left: 0;
@@ -327,131 +339,6 @@ summary {
 }
 main:focus {
   outline: 0;
-}
-@media (max-width: 1080px) {
-  nav,
-  header > div {
-    gap: 0;
-  }
-  header button {
-    padding: 10px;
-  }
-  .hero p {
-    max-width: 75%;
-  }
-  .card {
-    padding: 20px;
-  }
-}
-@media (max-width: 900px) {
-  header {
-    flex-wrap: wrap;
-    height: auto;
-    gap: 0;
-    padding: 12px 0;
-  }
-  nav {
-    order: 3;
-    width: 100%;
-    flex-wrap: wrap;
-  }
-  nav button {
-    font-size: 14px;
-  }
-  .copy {
-    max-width: 85%;
-  }
-  canvas {
-    right: -6%;
-    opacity: 0.65;
-    width: 55%;
-  }
-  .cards {
-    gap: 12px;
-  }
-  .hero p {
-    max-width: 65%;
-  }
-}
-@media (max-width: 700px) {
-  .cards {
-    grid-template-columns: 1fr;
-  }
-  .logo {
-    font-size: 18px;
-    gap: 4px;
-  }
-  .logo i {
-    scale: 0.8;
-  }
-  body > * {
-    width: 91%;
-  }
-  header button,
-  header .primary,
-  nav button,
-  footer button {
-    font-size: 13px;
-    padding: 9px 7px;
-  }
-  header .primary {
-    padding: 9px 12px;
-  }
-  nav {
-    justify-content: space-between;
-  }
-  .hero {
-    padding: 36px 0 12px;
-    display: flex;
-    flex-direction: column;
-  }
-  .copy {
-    max-width: 100%;
-  }
-  .hero h1 {
-    font-size: 10.1vw;
-    margin: 16px 0;
-  }
-  .hero p {
-    max-width: 100%;
-    font-size: 16px;
-  }
-  .actions {
-    gap: 10px;
-    margin: 20px 0 14px;
-  }
-  .actions button {
-    font-size: 15px;
-    min-height: 48px;
-    padding: 10px 18px;
-  }
-  .note {
-    font-size: 13px;
-  }
-  canvas {
-    position: relative;
-    order: 2;
-    width: 100%;
-    height: 230px;
-    object-fit: cover;
-    transform: none;
-    right: auto;
-    opacity: 1;
-  }
-  .row {
-    display: grid;
-  }
-  article,
-  form,
-  details {
-    padding: 16px;
-  }
-  footer {
-    gap: 6px;
-  }
-  .inner {
-    padding: 32px 0;
-  }
 }
 .log {
   display: flex;
@@ -525,26 +412,429 @@ details > summary {
 #threads form button {
   justify-self: end;
 }
-@media (max-width: 700px) {
-  header nav:has([data-to="chat"]) {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+
+header {
+  flex-wrap: wrap;
+  padding-block: 10px;
+}
+.account-links {
+  order: 3;
+}
+header button {
+  white-space: nowrap;
+}
+#menu-toggle,
+.mobile-join,
+.mobile-chat {
+  display: none;
+}
+header button[aria-current="page"]:not(.logo) {
+  background: #302444;
+  color: white;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.buttons button {
+  margin: 0;
+}
+.permissions:not([hidden]) {
+  display: grid;
+  gap: 16px;
+}
+.permissions[hidden] {
+  display: none;
+}
+.permissions p {
+  font-size: 15px;
+}
+.inner ol {
+  padding-inline-start: 1.35em;
+  line-height: 1.65;
+}
+.inner li + li {
+  margin-top: 12px;
+}
+.inner li::marker {
+  color: #c4acff;
+  font-weight: 650;
+}
+.inner :is(article, details, form, select, textarea, input, .row, .log, code) {
+  min-width: 0;
+  max-width: 100%;
+}
+article + article,
+#posts > * + *,
+[id^="replies"] > * + * {
+  margin-top: 16px;
+}
+input,
+select,
+textarea {
+  font-size: max(16px, 1rem);
+  scroll-margin-block: 6rem;
+}
+.check {
+  min-height: 44px;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.check input {
+  margin: 2px 0 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+small {
+  letter-spacing: 1.4px;
+}
+.inner small {
+  display: block;
+  letter-spacing: 0.04em;
+  font-size: 14px;
+}
+.note svg,
+.actions svg,
+.logo i {
+  flex-shrink: 0;
+}
+.actions {
+  flex-wrap: wrap;
+}
+#threads .log {
+  max-height: min(50dvh, 32rem);
+  overscroll-behavior-y: contain;
+}
+.bubble {
+  overflow-wrap: anywhere;
+}
+.bubble time {
+  display: inline-block;
+}
+footer {
+  border-top: 1px solid #ffffff16;
+  margin-top: 28px;
+  gap: 8px;
+}
+footer [data-to="help"] {
+  color: #d9caff;
+}
+
+@media (max-width: 1260px) {
+  canvas {
+    right: -4%;
+  }
+  nav,
+  .account-links {
     gap: 2px;
+  }
+  header button {
+    padding: 10px;
+  }
+  .hero p {
+    max-width: min(75%, 470px);
+  }
+  .card {
+    padding: 22px;
+  }
+  body > * {
+    width: min(92%, 1160px);
+  }
+}
+@media (max-width: 950px) {
+  header {
+    gap: 4px 10px;
+  }
+  .account-links {
+    order: initial;
+  }
+  header nav {
     width: 100%;
-  }
-  header nav:has([data-to="chat"]) button {
-    padding: 7px 2px;
-  }
-  main:has(#threads) {
-    padding-top: 24px;
-  }
-  main:has(#threads) > .row {
-    display: flex;
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  header .logo {
+    padding-left: 0;
+  }
+  .hero {
+    padding-block: 54px;
+  }
+  .copy {
+    max-width: 70%;
+  }
+  .hero h1 {
+    font-size: 5.65vw;
+  }
+  canvas {
+    right: -4%;
+    width: 54%;
+  }
+  .cards {
+    gap: 12px;
+  }
+  .card {
+    padding: 18px;
+  }
+  .card strong {
+    font-size: 20px;
+  }
+  .actions {
+    gap: 8px;
+  }
+  .actions button {
+    padding-inline: 18px;
+  }
+}
+@media (max-width: 700px) {
+  body > * {
+    width: calc(100% - 2 * clamp(16px, 5vw, 28px));
+  }
+  header {
+    min-height: 68px;
+    gap: 6px;
+    padding: 10px 0;
+  }
+  header .logo {
+    font-size: clamp(18px, 5vw, 22px);
+    gap: 5px;
+    padding: 0;
+  }
+  .logo i {
+    width: 30px;
+    height: 30px;
+  }
+  .logo i:before,
+  .logo i:after {
+    inset: 0 6px;
+  }
+  .account-links {
+    gap: 6px;
+    margin-left: auto;
+  }
+  .account-links button {
+    font-size: 14px;
+    padding: 8px 14px;
+  }
+  .desktop-join {
+    display: none;
+  }
+  #menu-toggle,
+  .mobile-chat,
+  .mobile-join {
+    display: inline-flex;
+  }
+  .mobile-join {
+    grid-column: 1/-1;
+  }
+  #menu-toggle,
+  .account-links .mobile-chat {
+    width: 44px;
+    padding: 0;
+    position: relative;
+  }
+  #menu-toggle {
+    border: 1px solid #ffffff29;
+    background: #ffffff08;
+    color: #f4edff;
+  }
+  #menu-toggle svg,
+  .mobile-chat svg {
+    width: 22px;
+    height: 22px;
+  }
+  .mobile-chat.updated:after {
+    position: absolute;
+    right: 6px;
+    top: 7px;
+  }
+  .mobile-chat {
+    color: #cfb9ff;
+  }
+  header nav {
+    display: none;
+  }
+  header nav.open {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px 0 4px;
+  }
+  nav button {
+    padding: 10px 4px;
+    font-size: 15px;
+    white-space: normal;
+    min-height: 46px;
+  }
+  nav button:not(.primary) {
+    background: #ffffff08;
+    border-radius: 12px;
+  }
+  .hero {
+    padding: clamp(28px, 8vw, 44px) 0 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .copy {
+    max-width: 100%;
+  }
+  .hero h1 {
+    font-size: clamp(32px, 10.2vw, 58px);
+    margin: 16px 0;
+    line-height: 1.08;
+  }
+  .hero p {
+    max-width: 34rem;
+    font-size: 16px;
+    line-height: 1.55;
+    text-wrap: pretty;
+  }
+  .actions {
+    margin: 22px 0 12px;
+    max-width: 430px;
+    gap: 10px;
+  }
+  .actions button {
+    font-size: 15px;
+    min-height: 50px;
+    flex: 1 1 126px;
+    padding: 10px 8px;
+  }
+  .note {
+    font-size: 14px;
     gap: 6px;
   }
-  main:has(#threads) > .row button {
-    padding: 7px 16px;
+  canvas {
+    position: relative;
+    order: 2;
+    align-self: center;
+    width: min(100%, 460px);
+    height: clamp(196px, 62vw, 292px);
+    object-fit: cover;
+    transform: none;
+    right: auto;
+    margin: 4px 0 12px;
+  }
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 14px;
+    align-items: center;
+    justify-content: start;
+    padding: 18px;
+    border-radius: 18px;
+  }
+  .card span:first-child {
+    grid-row: 1/3;
+    width: 44px;
+    height: 44px;
+  }
+  .card > svg {
+    position: static;
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .card strong {
+    grid-column: 2;
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.25;
+  }
+  .card span:last-child {
+    grid-column: 2;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .inner {
+    padding: 26px 0 8px;
+    min-height: 60dvh;
+  }
+  .inner > * + * {
+    margin-top: 16px;
+  }
+  .inner h1 {
+    font-size: clamp(30px, 8.45vw, 40px);
+    line-height: 1.13;
+    text-wrap: balance;
+  }
+  h2 {
+    font-size: 21px;
+    line-height: 1.25;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  article,
+  form,
+  details,
+  aside {
+    padding: clamp(14px, 4vw, 20px);
+    border-radius: 16px;
+  }
+  details > form,
+  article > form {
+    border: 0;
+    background: none;
+    padding: 0;
+  }
+  details > article {
+    padding: 12px;
+  }
+  form {
+    gap: 18px;
+  }
+  label {
+    gap: 6px;
+  }
+  input,
+  select,
+  textarea {
+    padding: 12px;
+    min-height: 48px;
+  }
+  textarea {
+    min-height: 128px;
+  }
+  .buttons button {
+    flex: 1 1 145px;
+  }
+  .primary,
+  .outline {
+    padding: 11px 16px;
+  }
+  .inner form button {
+    min-height: 48px;
+  }
+  .inner > button {
+    min-height: 48px;
+  }
+  .inner button + button,
+  article button + button {
+    margin-inline-start: 4px;
+  }
+  .buttons button + button {
+    margin-inline-start: 0;
+  }
+  .inner > .row:has(#connection) {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  #connection {
+    flex: 1;
+    font-size: 14px;
+  }
+  [data-to="refresh"] {
+    flex: none;
+    padding: 8px 16px;
   }
   #threads h2 {
     font-size: 20px;
@@ -552,13 +842,75 @@ details > summary {
   #threads h2 + p {
     margin-top: 4px;
   }
-  #threads textarea {
-    min-height: 62px;
+  #threads .log {
+    padding: 4px;
+    gap: 10px;
+    max-height: clamp(140px, 42dvh, 400px);
   }
-  #threads .bubble {
+  .bubble {
     padding: 10px 12px;
+    max-width: 92%;
+  }
+  .bubble button {
+    min-height: 44px;
   }
   #threads form {
-    padding: 10px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px;
+    padding: 0;
+  }
+  #threads form button {
+    padding-inline: 16px;
+  }
+  #threads textarea {
+    min-height: 52px;
+    max-height: 30dvh;
+    field-sizing: content;
+    resize: vertical;
+  }
+  #threads form label {
+    font-size: 14px;
+  }
+  footer {
+    padding: 18px 0;
+    gap: 2px;
+    justify-content: center;
+  }
+  footer button {
+    font-size: 14px;
+    padding: 8px 11px;
+  }
+}
+@media (max-width: 374px) {
+  .account-links {
+    gap: 1px;
+  }
+  .account-links .outline {
+    padding-inline: 9px;
+  }
+  .logo i {
+    width: 26px;
+    height: 26px;
+  }
+  .note {
+    font-size: 13px;
+  }
+  .card {
+    gap: 6px 10px;
+    padding: 15px;
+  }
+  .card span:first-child {
+    width: 38px;
+    height: 38px;
+  }
+  .card > svg {
+    width: 16px;
+  }
+  .card strong {
+    font-size: 18px;
+  }
+  .actions button {
+    font-size: 14px;
   }
 }
