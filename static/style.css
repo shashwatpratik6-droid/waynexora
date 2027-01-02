@@ -596,6 +596,7 @@ summary {
 .rail-btn {
   width: 46px;
   height: 46px;
+  flex: none;
   padding: 0;
   border-radius: 16px;
   background: var(--surface-2);
@@ -862,6 +863,8 @@ header button {
   .discord-shell,
   .discord-shell.no-info {
     grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    align-content: start;
   }
   .rail {
     position: static;
