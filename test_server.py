@@ -88,9 +88,24 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             server.operator(["role", alias, role])
         token = self.enable(cookie)
+        with self.assertRaises(SystemExit):
+            server.operator(["role", alias, role])
+        # The Edge suite performs real ceremonies. Seed grants for unrelated API tests.
+        with closing(server.db()) as c, c:
+            c.execute(
+                "insert into staff_keys select id,?,randomblob(32),randomblob(32) from users where alias=?",
+                ("127.0.0.1", alias),
+            )
         server.operator(["role", alias, role])
         self.assertIsNone(self.state(token)["me"])
-        return self.sign_in(alias, pyotp.TOTP(self.seed).at(time.time() + 30))
+        signed = self.sign_in(alias, pyotp.TOTP(self.seed).at(time.time() + 30))
+        self.post(signed, "review", 403)
+        with closing(server.db()) as c, c:
+            c.execute(
+                "insert into staff_proofs values(?,unixepoch()+900)",
+                (server.digest(signed.split("=")[1]),),
+            )
+        return signed
 
     def enable(self, cookie):
         seed = self.post(cookie, "enroll", current=PASS)["seed"]
@@ -153,6 +168,47 @@ class PilotTest(unittest.TestCase):
         )
         self.assertEqual(c.getresponse().status, 403)
         c.close()
+
+    def test_queue_pages(self):
+        with closing(server.db()) as c, c:
+            owner = c.execute(
+                "select id from users where role='member' limit 1"
+            ).fetchone()[0]
+            for i in range(12):
+                c.execute(
+                    "insert into entries(owner,body,status,visibility,urgent) values(?,?,'pending','community',?)",
+                    (owner, str(i), int(i == 11)),
+                )
+                c.execute(
+                    "insert into cases(owner,subject,kind,urgent) values(?,?,'appeal',?)",
+                    (owner, owner, int(i == 11)),
+                )
+        first = self.post(self.mod, "review")
+        second = self.post(self.mod, "review", page=1)
+        for field in ("pending", "reports"):
+            self.assertTrue(first[field][0]["urgent"])
+            self.assertEqual(len(first[field]), 10)
+            self.assertEqual(len(second[field]), 2)
+            self.assertEqual(
+                len({item["id"] for item in first[field] + second[field]}), 12
+            )
+        self.assertTrue(first["review_more"])
+        self.assertFalse(second["review_more"])
+        item = second["pending"][-1]
+        self.post(self.mod, "approve", id=item["id"], revision=item["revision"])
+        self.post(self.mod, "review", 403, page=-1)
+
+    def test_triage_examples(self):
+        for phrase in (
+            "खुद को नुकसान",
+            "KHud ko   nuksaan",
+            "आत्महत्या",
+            "immediate\ndanger",
+        ):
+            self.assertTrue(
+                self.post(self.a, "guide", body=phrase, **self.pref)["urgent"]
+            )
+        self.assertFalse(server.urgent("I am nervous about my exams."))
 
     def test_review(self):
         self.post(self.a, "entry", **self.e)
@@ -221,6 +277,19 @@ class PilotTest(unittest.TestCase):
         self.post(self.a, "delete-account", confirm=True, current=PASS)
 
     def connect(self):
+        self.post(
+            self.b,
+            "helper",
+            403,
+            opt=True,
+            training=True,
+            answer="Ask what would help",
+            **self.pref
+        )
+        name = self.state(self.b)["me"]["alias"]
+        with self.assertRaises(SystemExit):
+            server.operator(["helper", "approve", name])
+        server.operator(["helper", "approve", name, "--adult-and-training-verified"])
         self.post(self.b, "helper", 403, opt=True, **self.pref)
         self.post(
             self.b,
@@ -248,6 +317,45 @@ class PilotTest(unittest.TestCase):
         self.post(self.a, "message", id=i, body="Synthetic chat")
         self.assertNotIn("Synthetic chat", json.dumps(self.state(self.c)))
         return i
+
+    def test_pending_before_approval(self):
+        name = self.state(self.b)["me"]["alias"]
+        sender = self.state(self.a)["me"]["alias"]
+        with closing(server.db()) as c, c:
+            rid = c.execute(
+                "insert into requests(sender,recipient) select a.id,b.id from users a, users b where a.alias=? and b.alias=?",
+                (sender, name),
+            ).lastrowid
+        self.assertTrue(self.state(self.b)["requests"][0]["paused"])
+        self.post(self.b, "respond", 403, id=rid, status="accepted")
+        server.operator(["helper", "approve", name, "--adult-and-training-verified"])
+        self.assertFalse(self.state(self.b)["requests"][0]["paused"])
+        self.post(self.b, "respond", id=rid, status="accepted")
+
+    def test_helper_clearance(self):
+        rid = self.connect()
+        with closing(server.db()) as c, c:
+            c.execute("update helper_clearance set expires=unixepoch()-1")
+        self.assertFalse(self.state(self.b)["me"]["helper_approved"])
+        self.post(self.a, "message", 403, id=rid, body="Expired")
+        self.post(self.b, "message", 403, id=rid, body="Expired")
+        name = self.state(self.b)["me"]["alias"]
+        server.operator(["helper", "revoke", name])
+        self.assertFalse(self.state(self.a)["requests"])
+
+    def test_staff_expiry_and_rotation(self):
+        alias = self.state(self.mod)["me"]["alias"]
+        with closing(server.db()) as c, c:
+            c.execute("update staff_proofs set expires=unixepoch()-1")
+        self.post(self.mod, "review", 403)
+        self.post(self.mod, "resource", 403, show=False)
+        with self.assertRaises(SystemExit):
+            server.operator(["reset-passkey", alias])
+        server.operator(["role", alias, "member"])
+        server.operator(["reset-passkey", alias])
+        self.assertIsNone(self.state(self.mod)["me"])
+        with self.assertRaises(SystemExit):
+            server.operator(["role", alias, "admin"])
 
     def test_chat(self):
         i = self.connect()
@@ -352,7 +460,17 @@ class PilotTest(unittest.TestCase):
             self.assertFalse(
                 copy.execute("select count(*) from sessions").fetchone()[0]
             )
-            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 5)
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 6)
+            for table in (
+                "staff_proofs",
+                "key_challenges",
+                "staff_keys",
+                "helper_clearance",
+            ):
+                self.assertFalse(copy.execute("select 1 from " + table).fetchone())
+            self.assertFalse(
+                copy.execute("select 1 from users where role<>'member'").fetchone()
+            )
             self.assertEqual(copy.execute("pragma integrity_check").fetchone()[0], "ok")
             self.assertFalse(copy.execute("pragma foreign_key_check").fetchall())
             self.assertTrue(copy.execute("select count(*) from users").fetchone()[0])

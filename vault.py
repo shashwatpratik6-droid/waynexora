@@ -174,6 +174,15 @@ def backup(c, db):
     return path
 
 
+def reset_privileges(c, version):
+    # Archived grants may have been revoked since the backup was taken.
+    if version >= 6:
+        c.execute("delete from helper_clearance")
+        c.execute("delete from staff_keys")
+    if version >= 1:
+        c.execute("update users set role='member' where role<>'member'")
+
+
 def restore(source, target):
     target = Path(target)
     if target.exists() or keyfile(target).exists():
@@ -203,6 +212,7 @@ def restore(source, target):
         verify(c)
         with c:
             c.execute("delete from sessions")
+            reset_privileges(c, c.execute("pragma user_version").fetchone()[0])
             if c.execute("pragma user_version").fetchone()[0] >= 3:
                 c.execute("delete from enrollment")
             c.execute("update users set helper=0,until_at=0")

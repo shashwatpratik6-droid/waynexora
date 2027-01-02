@@ -1,6 +1,8 @@
 """Local-only Waynexora pilot. Loopback only."""
 
 import sqlcipher3 as sqlite3
+import staff_keys
+import unicodedata
 import os, secrets, json, re, sys
 from pathlib import Path
 from http import HTTPStatus
@@ -127,7 +129,11 @@ def init():
             c.executescript(
                 "BEGIN;\n" + (ROOT / "migration5.sql").read_text() + "\nCOMMIT;"
             )
-        if c.execute("pragma user_version").fetchone()[0] != 5:
+        if c.execute("pragma user_version").fetchone()[0] == 5:
+            c.executescript(
+                "BEGIN;\n" + (ROOT / "migration6.sql").read_text() + "\nCOMMIT;"
+            )
+        if c.execute("pragma user_version").fetchone()[0] != 6:
             raise RuntimeError("Unsupported database version")
         cleanup(c)
 
@@ -149,6 +155,9 @@ def cleanup(c):
     )
     c.execute("delete from sessions where expires<=unixepoch()")
     c.execute("delete from enrollment where expires<=unixepoch()")
+    c.execute("delete from key_challenges where expires<=unixepoch()")
+    c.execute("delete from staff_proofs where expires<=unixepoch()")
+    c.execute("delete from helper_clearance where expires<=unixepoch()")
     c.execute("delete from security_events where at<datetime('now','-30 days')")
     c.execute("delete from visits where seen<unixepoch()-2592000")
     c.execute("delete from attempts where started<=unixepoch()-60")
@@ -164,9 +173,13 @@ def pick(v, options):
 
 
 def urgent(v):
+    # Pilot flags only. These examples cannot assess risk.
+    v = " ".join(unicodedata.normalize("NFKC", v).split())
     return bool(
         re.search(
-            r"suicid|kill (myself|him|her|them)|end my life|self[ -]?harm|hurt myself|immediate danger|overdose",
+            r"suicid|kill (myself|him|her|them)|end my life|self[ -]?harm|hurt myself|immediate danger|overdose"
+            r"|आत्महत्या|खुदकुशी|जान देना चाहता|जान देना चाहती|खुद को नुकसान|ज़िंदगी खत्म|जिंदगी खत्म"
+            r"|khud ?kushi|aatma ?hatya|khud ko (?:nuksan|nuksaan|khatam)|jaan den[ai] chaht[ai]|marna chaht[ai]",
             v,
             re.I,
         )
@@ -209,6 +222,10 @@ class Pilot:
             and not self.u["suspended"]
             and self.u["totp"]
             and self.u["role"] in ("moderator", "admin")
+            and self.one(
+                "select expires-unixepoch() from staff_proofs where token=? and expires>unixepoch()",
+                self.token,
+            )
         )
         self.admin = self.staff and self.u["role"] == "admin"
         self.visitor = ck["visit"].value if "visit" in ck else ""
@@ -265,6 +282,11 @@ class Pilot:
         }
         out["me"].update(
             mfa=bool(u["totp"]),
+            passkey=bool(self.one("select 1 from staff_keys where owner=?", me)),
+            staff_verified=bool(self.staff),
+            helper_approved=bool(
+                self.one("select 1 from eligible_helpers where owner=?", me)
+            ),
             legacy=not bool(u["passhash"]),
             sessions=self.one(
                 f"select count(*) from {SESSION_JOIN} where sessions.owner=? and {ACTIVE}",
@@ -289,7 +311,7 @@ class Pilot:
         out["peers"] = [
             dict(alias=p["alias"], topic=p["topic"], goal=p["goal"])
             for p in self.run(
-                "select * from users where helper=1 and until_at>unixepoch()"
+                "select * from users where id in (select owner from eligible_helpers) and helper=1 and until_at>unixepoch()"
             )
             if self.available(p["id"])
             and not self.one(
@@ -378,7 +400,7 @@ class Pilot:
         me = self.uid
         threads = []
         for r in self.run(
-            "select * from requests where (sender=? or recipient=?) and status in ('pending','accepted')",
+            "select *,recipient in (select owner from eligible_helpers) as cleared from requests where (sender=? or recipient=?) and status in ('pending','accepted')",
             me,
             me,
         ):
@@ -395,6 +417,7 @@ class Pilot:
                 dict(
                     id=r["id"],
                     outgoing=outgoing,
+                    paused=not r["cleared"],
                     topic=r["topic"],
                     goal=r["goal"],
                     status=r["status"],
@@ -449,10 +472,14 @@ class Pilot:
             self.case(me, "appeal", None, safe(d.get("reason"), 500))
             return
         require(not u["suspended"])
+        if a in ("register-begin", "register-finish", "verify-begin", "verify-finish"):
+            return staff_keys.ceremony(self, a, d, ORIGIN, cookie)
         if a == "review":
             require(self.staff)
             out = {}
-            self.queue(out)
+            page = d.get("page", 0)
+            require(type(page) is int and 0 <= page < 2**31)
+            self.queue(out, page)
             return out
         if a == "activity":
             return {"ok": True}
@@ -595,6 +622,7 @@ class Pilot:
         elif a == "helper":
             opt = d.get("opt") is True
             if opt:
+                require(self.one("select 1 from eligible_helpers where owner=?", me))
                 require(
                     d.get("training") is True
                     and d.get("answer") == "Ask what would help"
@@ -615,7 +643,7 @@ class Pilot:
         elif a == "request":
             limit(me + "request", 6)
             p = self.one(
-                "select id from users where alias=? and helper=1 and until_at>unixepoch() and topic=? and goal=?",
+                "select id from users where alias=? and id in (select owner from eligible_helpers) and helper=1 and until_at>unixepoch() and topic=? and goal=?",
                 clean(d.get("alias")),
                 topic,
                 goal,
@@ -663,6 +691,9 @@ class Pilot:
                     or (r["recipient"] == me and r["status"] == "pending")
                 )
                 if status == "accepted":
+                    require(
+                        self.one("select 1 from eligible_helpers where owner=?", me)
+                    )
                     self.run(
                         "insert or ignore into events(owner,event) values(?,'accepted')",
                         peer,
@@ -688,6 +719,11 @@ class Pilot:
                 return {"urgent": urgent(reason)}
             else:
                 require(r["status"] == "accepted")
+                require(
+                    self.one(
+                        "select 1 from eligible_helpers where owner=?", r["recipient"]
+                    )
+                )
                 sent = self.one(
                     "select count(*) from messages where owner=? and created>datetime('now','-60 seconds')",
                     me,
@@ -751,22 +787,37 @@ class Pilot:
         else:
             self.moderate(a, d, i)
 
-    def queue(self, out):
-        out["pending"] = self.all(
-            """select e.id,e.topic,e.title,e.body,e.extra,e.kind,e.urgent,u.alias from entries e join users u on u.id=e.owner
-        where e.visibility='community' and e.status='pending' and e.owner<>? order by urgent desc,e.id""",
-            self.uid,
-        )
-        for item in out["pending"]:
+    def pending(self, offset=0, entry_id=None):
+        query = """select e.id,e.topic,e.title,e.body,e.extra,e.kind,e.urgent,u.alias from entries e join users u on u.id=e.owner
+        where e.visibility='community' and e.status='pending' and e.owner<>?"""
+        if entry_id is None:
+            items = self.all(
+                query + " order by e.urgent desc,e.id limit 11 offset ?",
+                self.uid,
+                offset,
+            )
+        else:
+            items = self.all(query + " and e.id=?", self.uid, entry_id)
+        for item in items:
             item["revision"] = digest(json.dumps(item))
+        return items
+
+    def queue(self, out, page):
+        out["review_seconds"] = self.staff[0]
+        out["review_page"] = page
+        out["pending"] = self.pending(page * 10)
         out["reports"] = self.all(
             """select c.id,c.kind,c.reason,u.alias,c.urgent,
         case when c.kind='message' then (select body from messages where id=c.target and owner=c.subject)
         when c.kind='entry' then (select body from entries where id=c.target and owner=c.subject and visibility='community') end as evidence
-        from cases c join users u on u.id=c.subject where c.status='open' and c.subject<>? and c.owner<>? order by c.urgent desc,c.id""",
+        from cases c join users u on u.id=c.subject where c.status='open' and c.subject<>? and c.owner<>? order by c.urgent desc,c.id limit 11 offset ?""",
             self.uid,
             self.uid,
+            page * 10,
         )
+        out["review_more"] = len(out["pending"]) > 10 or len(out["reports"]) > 10
+        for field in ("pending", "reports"):
+            del out[field][10:]
         if self.admin:
             out["audit"] = self.all("select * from audit order by rowid desc limit 50")
             out["metrics"] = metrics(self.c)
@@ -775,9 +826,8 @@ class Pilot:
         require(self.staff)
         target = str(i)
         if a in ("approve", "reject"):
-            out = {}
-            self.queue(out)
-            item = next((e for e in out["pending"] if e["id"] == i), None)
+            require(i)
+            item = next(iter(self.pending(entry_id=i)), None)
             require(
                 item
                 and item["alias"] != self.u["alias"]
@@ -949,6 +999,10 @@ def operator(args):
                                 "select day,category,total from security_counts order by day desc"
                             )
                         ),
+                        "staff_without_passkey": c.execute(
+                            "select count(*) from users where role<>'member' and id not in (select owner from staff_keys where rp=?)",
+                            (urlsplit(ORIGIN).hostname,),
+                        ).fetchone()[0],
                         "staff_without_mfa": c.execute(
                             "select count(*) from users where role<>'member' and totp is null"
                         ).fetchone()[0],
@@ -958,17 +1012,71 @@ def operator(args):
             )
         elif args == ["metrics"]:
             print(json.dumps(metrics(c), indent=2))
+        elif len(args) == 2 and args[0] == "reset-passkey":
+            row = c.execute(
+                "select id from users where alias=? and role='member'", (args[1],)
+            ).fetchone()
+            if (
+                not row
+                or not c.execute(
+                    "delete from staff_keys where owner=?", (row[0],)
+                ).rowcount
+            ):
+                raise SystemExit(
+                    "Check alias and demote staff before resetting a registered passkey"
+                )
+            c.execute("delete from sessions where owner=?", (row[0],))
+            c.execute(
+                "insert into audit(actor,action,target) values('operator','reset passkey',?)",
+                (args[1],),
+            )
+        elif len(args) >= 3 and args[0] == "helper":
+            approve = args[1] == "approve" and args[3:] == [
+                "--adult-and-training-verified"
+            ]
+            if not approve and not (args[1] == "revoke" and len(args) == 3):
+                raise SystemExit(
+                    "Use helper approve ALIAS --adult-and-training-verified or helper revoke ALIAS"
+                )
+            row = c.execute(
+                "select id from users where alias=? and adult=1 and suspended=0",
+                (args[2],),
+            ).fetchone()
+            if not row:
+                raise SystemExit("Check alias and account status")
+            if approve:
+                c.execute(
+                    "delete from helper_clearance where owner=? and expires<=unixepoch()",
+                    (row[0],),
+                )
+                c.execute(
+                    "insert into helper_clearance values(?,unixepoch()+7776000) on conflict(owner) do update set expires=excluded.expires",
+                    (row[0],),
+                )
+            else:
+                c.execute("delete from helper_clearance where owner=?", (row[0],))
+            c.execute(
+                "insert into audit(actor,action,target) values('operator',?,?)",
+                ("helper " + args[1], args[2]),
+            )
+            c.execute(
+                "insert into security_events(owner,event) values(?,?)",
+                (
+                    row[0],
+                    "Helper approval granted" if approve else "Helper approval revoked",
+                ),
+            )
         elif args[0] == "role" and len(args) == 3:
             role = pick(args[2], ["member", "moderator", "admin"])
             if (
                 c.execute(
-                    "update users set role=? where alias=? and suspended=0 and ( ?='member' or (totp is not null and passhash is not null))",
-                    (role, args[1], role),
+                    "update users set role=? where alias=? and suspended=0 and ( ?='member' or (totp is not null and passhash is not null and exists(select 1 from staff_keys where owner=users.id and rp=?)))",
+                    (role, args[1], role, urlsplit(ORIGIN).hostname),
                 ).rowcount
                 != 1
             ):
                 raise SystemExit(
-                    "Check alias, suspension and required staff two-step enrollment"
+                    "Check alias, suspension and required authenticator and passkey enrollment"
                 )
             c.execute(
                 "insert into audit(actor,action,target) values('operator',?,?)",
@@ -1020,6 +1128,7 @@ def stream(ck):
                         "alias": app.u["alias"],
                         "suspended": bool(app.u["suspended"]),
                         "role": app.u["role"],
+                        "staff_verified": bool(app.staff),
                         "requests": [] if app.u["suspended"] else app.chats(),
                     }
             encoded = json.dumps(data, separators=(",", ":"))
@@ -1062,6 +1171,10 @@ def throttle(c, action, d, user=None):
         "rotate",
         "revoke",
         "delete-account",
+        "register-begin",
+        "register-finish",
+        "verify-begin",
+        "verify-finish",
     ):
         return
     bucket = "auth:" + action

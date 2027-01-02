@@ -10,7 +10,7 @@ const fs = require("node:fs"),
   const env = {
     ...process.env,
     PORT: "8321",
-    ORIGIN: "http://127.0.0.1:8321",
+    ORIGIN: "http://localhost:8321",
     WAYNEXORA_DB: path.join(dir, "test.db"),
     OPENAI_API_KEY: "",
   };
@@ -87,6 +87,20 @@ const fs = require("node:fs"),
     await p.selectOption("[name=vote]", "Yes");
     await click("Save feedback");
     await p.waitForSelector("text=Saved.");
+    await click("My space");
+    const helperAlias = await p.locator("main > p").first().textContent();
+    execFileSync(
+      "python",
+      [
+        "server.py",
+        "helper",
+        "approve",
+        helperAlias,
+        "--adult-and-training-verified",
+      ],
+      { env },
+    );
+    await p.reload();
     await click("Find a peer");
     await p.locator("summary").click();
     await p.selectOption("[name=answer]", "Ask what would help");
@@ -127,6 +141,18 @@ const fs = require("node:fs"),
     await check("active chat");
     await q.pressButton("Block");
     await p.waitForSelector("text=No open chats.");
+    for (let i = 1; i <= 11; i++) {
+      await q.pressButton("Communities");
+      await q.pressButton("Write a post");
+      await q.fill("[name=title]", "Queue fixture " + i);
+      await q.fill("textarea", "Example for review");
+      await q.check("[name=consent]");
+      await q.pressButton("Save entry");
+      await q
+        .getByText("Queue fixture " + i, { exact: true })
+        .first()
+        .waitFor();
+    }
     await click("Sign out");
     await p.waitForSelector("canvas");
     await click("Sign in");
@@ -148,7 +174,10 @@ const fs = require("node:fs"),
     const seed = await p.locator("code").textContent();
     const otp = execFileSync(
       "python",
-      ["-c", "import pyotp,sys;print(pyotp.TOTP(sys.stdin.read()).now())"],
+      [
+        "-c",
+        "import pyotp,sys,time;print(pyotp.TOTP(sys.stdin.read()).at(time.time()-30))",
+      ],
       { input: seed, env },
     )
       .toString()
@@ -156,6 +185,36 @@ const fs = require("node:fs"),
     await p.fill("[name=otp]", otp);
     await click("Verify and enable");
     await p.waitForSelector("text=Two-step sign-in is enabled");
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    await p.getByText("Add a review passkey").click();
+    const reg = p.locator("[data-action=register-begin]");
+    await reg.locator("[name=current]").fill("new synthetic passphrase");
+    await reg
+      .locator("[name=otp]")
+      .fill(
+        execFileSync(
+          "python",
+          ["-c", "import pyotp,sys;print(pyotp.TOTP(sys.stdin.read()).now())"],
+          { input: seed, env },
+        )
+          .toString()
+          .trim(),
+      );
+    await check("passkey");
+    await click("Register passkey");
+    await p.waitForSelector("text=Review passkey registered.");
+
     await click("My space");
     const alias = await p.locator("main > p").first().textContent();
     execFileSync("python", ["server.py", "role", alias, "admin"], { env });
@@ -176,9 +235,28 @@ const fs = require("node:fs"),
       .trim();
     await p.fill("[name=otp]", fresh);
     await click("Continue");
+    await p.getByRole("button", { name: "Review", exact: true }).waitFor();
+    const state = async () =>
+      (await p.request.get(env.ORIGIN + "/api/state")).json();
+    const signed = await state();
+    assert.equal(signed.me.staff_verified, false);
     await click("Review");
     await p.waitForSelector("text=Review queue");
+    const verified = await state();
+    assert.equal(verified.me.staff_verified, true);
+    assert.notEqual(verified.binding, signed.binding);
     await check("admin");
+    await click("Next review page");
+    await p.getByText("Queue fixture 11", { exact: true }).first().waitFor();
+    await check("second review page");
+    await click("Previous review page");
+    await p.getByText("Queue fixture 1", { exact: true }).first().waitFor();
+    await click("Approve");
+    await p.waitForSelector("text=Saved.");
+    assert.equal(
+      await p.getByText("Queue fixture 1", { exact: true }).count(),
+      0,
+    );
     assert.deepEqual(errors, []);
     console.log("Browser scenarios passed");
   } finally {

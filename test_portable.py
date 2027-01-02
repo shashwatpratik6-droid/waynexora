@@ -32,6 +32,14 @@ class Recovery(unittest.TestCase):
                 "insert into enrollment values('a','old',?,unixepoch()+300)",
                 (vault.protect(b"test"),),
             )
+            c.execute("insert into helper_clearance values('a',unixepoch()+600)")
+            c.execute(
+                "insert into staff_keys values('a','localhost',randomblob(32),randomblob(32))"
+            )
+            c.execute("insert into staff_proofs values('old',unixepoch()+600)")
+            c.execute(
+                "insert into key_challenges values('old','verify','{}',unixepoch()+60)"
+            )
             c.execute("insert into entries(owner,body) values('a','Sample secret')")
         portable.setup(self.db, self.key)
 
@@ -51,11 +59,18 @@ class Recovery(unittest.TestCase):
         ):
             portable.restore(self.file, self.target, self.key)
             with closing(vault.connect(self.target)) as c:
-                for table in ("sessions", "enrollment"):
+                for table in (
+                    "sessions",
+                    "enrollment",
+                    "helper_clearance",
+                    "staff_keys",
+                    "staff_proofs",
+                    "key_challenges",
+                ):
                     self.assertFalse(c.execute("select 1 from " + table).fetchone())
                 row = c.execute("select * from users").fetchone()
                 self.assertEqual(row["helper"], 0)
-                self.assertEqual(row["role"], "admin")
+                self.assertEqual(row["role"], "member")
                 self.assertEqual(
                     c.execute("select body from entries").fetchone()[0], "Sample secret"
                 )

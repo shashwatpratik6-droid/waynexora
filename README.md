@@ -4,9 +4,9 @@ A local student peer support pilot for adults. Use fictional details only. No li
 
 ## Run on Windows
 
-Read the [security review and operator checklist](SECURITY.md) before running. This dependency lock targets 64-bit CPython 3.13 on Windows. The first run upgrades schema 4 to 5. Save a verified backup before upgrading. Existing sessions receive an idle clock at migration and keep their original absolute expiration.
+Read the [operator checklist](SECURITY.md). Save and verify a backup with your existing version before upgrading. On first startup schema 6 ends staff sessions, turns off helper listings and preserves pending chat requests. Requests are paused and accepted chats stay read-only until the helper is cleared. Existing staff must return to member status to enroll a passkey.
 
-Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
+Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, fido2, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
 
 ```powershell
 Set-Location D:\Waynexora
@@ -14,25 +14,26 @@ python -m venv .venv
 $env:Path = "$PWD\.venv\Scripts;" + $env:Path
 python -m pip install --require-hashes -r requirements.txt
 python -m pip check
+$env:ORIGIN = "http://localhost:8000"
 python server.py
 ```
 
-Open http://127.0.0.1:8000 using this exact host. Stop with Ctrl+C. On subsequent runs use .\.venv\Scripts\python.exe server.py or run the Path command above first. Use a second browser profile for another student. Sessions expire after eight hours at most. Inactivity ends member sessions after 30 minutes and staff sessions after 15. Merely watching live updates does not count as activity. Sign out on shared devices and close all tabs.
+Open http://localhost:8000 using this exact host. Set ORIGIN in each PowerShell window, including the one for operator commands. Without ORIGIN the app retains the older http://127.0.0.1:8000 address for members. Staff passkeys need localhost or a configured HTTPS domain. Switching host requires signing in again. Stop with Ctrl+C. On subsequent runs use .\.venv\Scripts\python.exe server.py or run the Path command above first. Use a second browser profile for another student. Sessions expire after eight hours at most. Inactivity ends member sessions after 30 minutes and staff sessions after 15. Merely watching live updates does not count as activity. Sign out on shared devices and close all tabs.
 
 ## Sign-in and recovery
 
 - Choose a unique passphrase of 15–128 characters. Save the generated Peer alias with the passphrase in a password manager. Store the one-time recovery code separately offline. It is shown once. Users from the previous version can choose Sign in → Use an older sign-in key and set a passphrase in My space → Account security. The old key then stops working.
 - Sign in → Recover account accepts that recovery code and a new passphrase. Recovery, passphrase changes and code replacement invalidate the previous code, close existing sessions and issue a fresh code. Save it before leaving the page. You can also revoke other sessions without changing credentials. Account security shows recent events in UTC. Deletion requires reauthentication.
-- For two-step sign-in use Account security → Enable two-step sign-in. Save a secure offline backup of the setup key and add it manually to a time-based authenticator app. Confirm with a six-digit code within ten minutes. An accepted code cannot be used again. Use a fresh code for sensitive actions. When enabled, an authenticator is required for recovery too. There is no email, support override or bypass if all factors are lost. Staff tools require an enrolled authenticator as well as a role.
+- For two-step sign-in use Account security → Enable two-step sign-in. Save a secure offline backup of the setup key and add it manually to a time-based authenticator app. Confirm with a six-digit code within ten minutes. An accepted code cannot be used again. Use a fresh code for sensitive actions. When enabled, an authenticator is required for recovery too. There is no email, support override or bypass if all factors are lost. Staff tools also require a registered passkey and an operator-assigned role.
 - Passphrases use [scrypt](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) with random 16-byte salts, N=131072, r=8, p=1. Sessions and [saved recovery codes](https://pages.nist.gov/800-63-4/sp800-63b.html) use 32 random bytes each with SHA-256 verifiers. Authentication attempt counters persist for a minute. A local basic password denylist does not replace a breached-password screening service.
 
-The server reads process environment variables directly. See .env.example. No dotenv loader. For another port, set $env:PORT='8123' before starting. Keep the loopback binding. ORIGIN must match the browser origin, without a trailing slash. HTTPS origins set Secure cookies but this development server does not terminate TLS.
+The server reads process environment variables directly. See .env.example. No dotenv loader. For another port, set $env:PORT='8123' and $env:ORIGIN='http://localhost:8123' before starting. Keep the loopback binding. ORIGIN must match the browser origin, without a trailing slash. HTTPS origins set Secure cookies but this development server does not terminate TLS.
 
 ## Try the journeys
 
 1. Write a fictional note. Leave it private. Check My space to edit or delete. A community submission requires explicit consent. The institution field stays private. A story has additional reflection and boundary fields. Its guide permission is separate.
 2. Join a topic in Communities. Send a post for review. A separate moderator must approve it before it appears. Search within a topic, react, reply or report. Reports remove a post from view pending review. Editing requires fresh review. Deleting a parent removes replies.
-3. In the second profile, use Find a peer → Offer peer support. Complete orientation and opt in. The listing lasts an hour and ends on sign-out or withdrawal. Use identical topic and goal selections in the first profile. Request a chat. Open Chat in the second profile to accept. Server-sent events deliver requests, messages and connection changes. The server rechecks access on each wake-up, including ten-second heartbeats. Each live snapshot includes the last 50 messages per accepted chat. Earlier messages load in authorized pages. Drafts remain in memory during incoming messages. Refresh is a fallback. This single-process pilot caps concurrent streams at 32. Declining, blocking or withdrawing closes the pair permanently in this pilot. No simulated responses.
+3. In the second profile, get operator approval using the steps below, then reload and use Find a peer → Offer peer support. Complete orientation and opt in. The listing lasts an hour and ends on sign-out or withdrawal. Use identical topic and goal selections in the first profile. Request a chat. Open Chat in the second profile to accept. Server-sent events deliver requests, messages and connection changes. The server rechecks access on each wake-up, including ten-second heartbeats. Each live snapshot includes the last 50 messages per accepted chat. Earlier messages load in authorized pages. Drafts remain in memory during incoming messages. Refresh is a fallback. This single-process pilot caps concurrent streams at 32. Declining, blocking or withdrawing closes the pair permanently in this pilot. No simulated responses.
 4. Try Guide without a key. Matching uses exact topic, approved stories and separate author permission. The guide quotes the What helped excerpt with its source ID. A local rule selects a question by support goal. The typed reflection is checked locally for risk terms and discarded. It is not used for semantic ranking.
 5. Submit feedback. Saving again replaces the account response. Reasons stay out of analytics. Opting in schedules one optional My space check-in after seven days. Uncheck the preference and save to withdraw. No outreach runs.
 
@@ -42,7 +43,24 @@ Configure a separate offline recovery key once per database. After setup the ser
 
 ## Operator workflow
 
-Create a separate test account, copy its full alias from My space and replace the example below. Only trusted machine operators should have filesystem access. Enroll the operator account in two-step sign-in. The operator command requires completed two-step enrollment for staff roles. A role change ends all sessions for that account. Sign in again with a fresh authenticator code.
+Only trusted machine operators should have filesystem access. Use separate synthetic accounts for helper and staff exercises. Get the full alias from My space. Always confirm the intended person and alias before granting access.
+
+### Helper approval
+
+Before approving a real helper, an authorized operator must confirm adulthood and completion of privacy, boundaries, reporting and escalation training under a reviewed process. The flag records an operator decision, not proof of the person's age or experience. Use fictional checks in this demo. Do not put identification documents in the app.
+
+```powershell
+python server.py helper approve "Peer EXAMPLE" --adult-and-training-verified
+python server.py helper revoke "Peer EXAMPLE"
+```
+
+Use one command at a time. Approval lasts 90 days. A helper must still complete the in-app question and opt in for each one-hour listing. Renew before expiry to preserve chat access. Expiry immediately pauses messages. Cleanup, revocation or suspension closes affected chats.
+
+### Staff access
+
+Enable two-step sign-in under Account security while still a member. Select Add a review passkey, enter your passphrase and a new authenticator code, then confirm on your device. Use an up-to-date browser with WebAuthn JSON support. Choose the least privileged role below. Role changes end all sessions. Sign in again and open Review to verify with the passkey. Review access lasts up to 15 minutes.
+
+For a lost passkey, verify identity independently, change the role to member, then run `python server.py reset-passkey "Peer EXAMPLE"`. This ends sessions. Enroll a new passkey and obtain new approval. Existing staff without a passkey can skip the reset command after demotion. A recovery code cannot unlock the review queue.
 
 ```powershell
 python server.py role "Peer EXAMPLE" moderator
@@ -56,7 +74,7 @@ python server.py local-backup  # Windows-bound
 python server.py restore .\waynexora.db.TIMESTAMP.dpapi.bak .\restored.db
 ```
 
-Moderators use Review for pending submissions, reports and appeals. They cannot approve their own content. Reject personal identifiers, harassment, graphic material, unsafe advice and solicitations. Never copy case details into external tools. Urgent entries cannot be approved. Escalate serious reports to an admin, who must review urgent cases. Admins can suspend or restore reported members, toggle the optional support line, review the latest 50 audit events and export aggregate JSON. Only the reported message is shown to reviewers. A rejected author can appeal via My space and resubmit an edited entry. Staff should record the decision and communicate separately under an approved protocol before any real pilot. The queue has no paging or external alerts.
+Moderators use Review for pending submissions, reports and appeals. They cannot approve their own content. Reject personal identifiers, harassment, graphic material, unsafe advice and solicitations. Never copy case details into external tools. Urgent entries cannot be approved. Escalate serious reports to an admin, who must review urgent cases. Admins can suspend or restore reported members, toggle the optional support line, review the latest 50 audit events and export aggregate JSON. Only the reported message is shown to reviewers. A rejected author can appeal via My space and resubmit an edited entry. Staff should record the decision and communicate separately under an approved protocol before any real pilot. Each page shows up to ten open cases and ten pending entries, with urgent items first in each list. Decisions return to the first page. Recheck it as new cases arrive. There are no external alerts.
 
 If danger is immediate, direct the person to local emergency services. In India the [Ministry of Home Affairs](https://mha.gov.in/nirbhayaerss-section) lists 112. [Tele-MANAS](https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2321522&lang=1&reg=1) lists 14416 for mental health support. Outside India use local resources. Reverify before a pilot and when changing regions. No response is guaranteed. A keyword match may miss danger or flag benign text. Staff must not rely on it.
 
@@ -67,15 +85,16 @@ If danger is immediate, direct the person to local emergency services. In India 
 - New installs create waynexora.db and waynexora.db.key together. Keep both under the same Windows profile. A missing key blocks startup. Never delete or regenerate the key to troubleshoot. A portable .wnx snapshot and its external recovery file can restore access even after loss of the original host.
 - **Upgrade from plaintext v3**. Stop all processes using the database. Run `python server.py migrate-encryption` once with the same Windows account and WAYNEXORA_DB setting. The command rejects SQLite sidecars and existing key files, saves a DPAPI snapshot, checks an encrypted export against every table and replaces the original only after verification. It then applies migration4.sql and migration5.sql. Startup will never silently open a legacy plaintext database. If interrupted, preserve the database, key, protected snapshot and staging files. Restore to a fresh path and inspect it before switching. Historical plaintext disk blocks, cloud copies and volume snapshots can survive replacement. Use volume encryption and a reviewed disposal policy.
 - To restore a .dpapi.bak, run the command above with a fresh destination. Set $env:WAYNEXORA_DB to the restored path before running the server. Old protected backups are imported through memory into an encrypted file. Verify content and reconcile removals before allowing access. The SQLite journal must stay in DELETE mode for online backups.
-- The local-backup command encrypts an online SQLite snapshot beside the database. The restore command checks integrity and foreign keys, clears sessions and listings, and refuses to overwrite any existing file. Prior snapshots can revive old credentials or removed records. Reconcile those changes before returning to service. Protect or move backups off the development device. My space → Delete account removes the active account, its content, votes, sessions, events and related conversations by cascade. Old backups, independently written replies elsewhere, pseudonymous audit records and visit counts can remain. No secure physical erasure guarantee. Pilot policy requires operator deletion of snapshots within 30 days and all remaining test data within 30 days of pilot end. Startup and hourly maintenance clear expired sessions, stale enrollments, old throttling counters, 30-day security history and visits, plus messages in chats closed for at least 30 days. Manual archives, off-device copies and final pilot purge remain operator duties.
+- The local-backup command encrypts an online SQLite snapshot beside the database. The restore command checks integrity and foreign keys, clears sessions, listings, helper approvals, staff roles and passkey registrations, and refuses to overwrite any existing file. Prior snapshots can revive old credentials or removed records. Reconcile those changes before returning to service. Protect or move backups off the development device. My space → Delete account removes the active account, its content, votes, sessions, events and related conversations by cascade. Old backups, independently written replies elsewhere, pseudonymous audit records and visit counts can remain. No secure physical erasure guarantee. Pilot policy requires operator deletion of snapshots within 30 days and all remaining test data within 30 days of pilot end. Startup and hourly maintenance clear expired sessions, stale enrollments, old throttling counters, 30-day security history and visits, plus messages in chats closed for at least 30 days. Manual archives, off-device copies and final pilot purge remain operator duties.
 - The 30-day browser cookie estimates unique visits. The dashboard counts distinct accounts reaching each step independently, including ever reporting helpful feedback. Return means an active day at least seven UTC calendar days after onboarding. These are reach counts with different denominators, not a sequential conversion rate. Counts below five are suppressed or omitted. No free text or aliases go into exports. Small-cell rules alone cannot prevent inference across repeated exports. Restrict access.
 - Optional third party is OpenAI via [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create). Keep WAYNEXORA_ALLOW_AI=0 and OPENAI_API_KEY unset unless authorized for costs and processing. With WAYNEXORA_ALLOW_AI=1, a key and explicit per-use consent, the server sends topic, goal, up to three authorized excerpts with IDs and fixed prompts. Only an index into three reviewed questions is accepted. Invalid output or timeout falls back locally. store=false does not guarantee zero provider retention. Review contractual terms and data handling first. No live provider request is required for testing.
 
 ## Verification
 
 ```powershell
-python -m compileall -q server.py identity.py vault.py test_server.py test_storage.py
+python -m compileall -q server.py identity.py staff_keys.py portable.py vault.py load_check.py
 python -m unittest -v
+python load_check.py  # 24 synthetic accounts for one minute
 # The intentional wrong-key test may emit SQLCipher page authentication errors.
 node --check static/app.js
 node --check static/art.js
@@ -83,7 +102,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright Core and axe-core run against synthetic temporary data on port 8321. Leave that port free. Tests include cross-account denial, consent, stale review, safety escalation, chat limits, blocking, deletion, backup integrity, model payload with a mock, keyboard focus, escaped HTML, widths of 390 and 1440 pixels, and two browser contexts, recovery, MFA replay rejection, history authorization, encrypted backup restore and check-in retention. No bundling step. The visual is static canvas with a CSS background fallback, so there is no animation to pause.
+Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright Core and axe-core run against synthetic temporary data on port 8321. Leave that port free. Tests include cross-account denial, consent, stale review, safety escalation, chat limits, blocking, deletion, backup integrity, model payload with a mock, keyboard focus, escaped HTML, widths of 390 and 1440 pixels, and two browser contexts, recovery, a virtual authenticator, paged review, MFA replay rejection, history authorization, encrypted backup restore and check-in retention. No bundling step. The visual is static canvas with a CSS background fallback, so there is no animation to pause.
 
 ## Release checklist
 
@@ -92,7 +111,8 @@ Node 24 and Microsoft Edge are only needed for browser checks. Locked Playwright
 - [x] Whole-database encryption, protected restore, durable action limits, append-only audit triggers, ten-item community and reply pages and a threaded write test. Audit triggers guard against ordinary edits. A privileged operator can still change the schema or replace files.
 
 - [x] Local pseudonymous access, writing, reviewed sharing, topic groups, matching, real-time chat, offline recovery, authenticator checks, moderation, feedback, retention counts and aggregate export.
+- [x] Staff passkey verification, time-limited operator approval for helpers, paged moderation and a one-minute mixed HTTP load check.
 - [x] Demo only — fictional examples, self-declared age and experience, a short training check, keyword triage and optional AI question selection tested with a mock.
 - [ ] Keep public deployment disabled. Assign trained staff, safeguarding leads, escalation contacts, independent appeals review and response expectations. Complete clinical, privacy, legal and security reviews. Verify campus identity, KIT name and outreach authorization. No quantitative validation yet.
-- [ ] Arrange independent review of authentication and recovery, stronger age and helper verification, phishing-resistant staff authentication, distributed quotas, automated lifecycle enforcement, an off-host restore exercise on a separate physical machine and external audit storage. Load-test sustained multi-user traffic.
+- [ ] Arrange independent review of authentication and recovery, validated age and helper verification, staff authenticator and recovery policy, distributed quotas, automated lifecycle enforcement, an off-host restore exercise on a separate physical machine and external audit storage. Test longer workloads with concurrent streams and representative data sizes.
 - [ ] Complete abuse and multilingual safety evaluation, live provider validation under authorized budget, assistive technology and physical-device testing, WCAG 2.2 AA review, cohort disclosure analysis and consented follow-up operations.

@@ -298,7 +298,19 @@ function security() {
       : (me.mfa
           ? empty(
               "Two-step sign-in is enabled. Keep your authenticator backed up.",
-            )
+            ) +
+            (me.passkey
+              ? empty("Review passkey registered.")
+              : me.role !== "member"
+                ? empty(
+                    "Ask the operator to reset your staff role before enrolling a passkey.",
+                  )
+                : control(
+                    "Add a review passkey",
+                    "register-begin",
+                    "<p>For prospective moderators and admins only. Use a fresh authenticator code and confirm on your device.</p>",
+                    "Register passkey",
+                  ))
           : control(
               "Enable two-step sign-in",
               "enroll",
@@ -360,6 +372,7 @@ function sync() {
       location.reload();
       return;
     }
+    if (page === "review" && !data.staff_verified) lockReview();
     if (
       S.me.suspended ||
       JSON.stringify(data.requests) === JSON.stringify(S.requests)
@@ -392,7 +405,8 @@ function updateChats(requests) {
     let card = $("#thread" + r.id);
     let before = previous.find((x) => x.id === r.id);
     if (!card) section.insertAdjacentHTML("beforeend", thread(r));
-    else if (before?.status !== r.status) card.outerHTML = thread(r);
+    else if (before?.status !== r.status || before?.paused !== r.paused)
+      card.outerHTML = thread(r);
     else if (r.status === "accepted") {
       let log = card.querySelector(".log"),
         near = log.scrollHeight - log.scrollTop - log.clientHeight < 70;
@@ -441,17 +455,26 @@ function thread(r) {
     esc(r.goal) +
     "</p>" +
     (r.status === "pending"
-      ? r.outgoing
-        ? "<p>Waiting for consent</p>"
-        : b("Accept", "accepted", "primary", r.id) +
-          b("Decline", "declined", "outline", r.id)
+      ? r.paused
+        ? empty("This request is paused pending helper approval.")
+        : r.outgoing
+          ? "<p>Waiting for consent</p>"
+          : b("Accept", "accepted", "primary", r.id) +
+            b("Decline", "declined", "outline", r.id)
       : (r.more ? b("Earlier messages", "older", "outline", r.id) : "") +
         '<div class="log" role="log" aria-label="Messages with ' +
         esc(r.alias) +
         '" tabindex="0">' +
         r.messages.map(bubble).join("") +
         "</div>" +
-        form("message", field("Message", "body", "", 1000), "Send", r.id)) +
+        (r.paused
+          ? empty("Messaging is paused pending helper approval.")
+          : form(
+              "message",
+              field("Message", "body", "", 1000),
+              "Send",
+              r.id,
+            ))) +
     b("Withdraw", "closed", "quiet", r.id) +
     b("Block", "block", "quiet", r.id) +
     "</article>"
@@ -750,7 +773,17 @@ async function api(a, d) {
   if (!r.ok) throw Error(out.error || "Please try again.");
   return out;
 }
+let reviewTimer;
+function lockReview() {
+  if (page !== "review") return;
+  S.me.staff_verified = false;
+  go("mine");
+  notice("Review access expired. Open Review to verify again.");
+}
 function go(to) {
+  clearTimeout(reviewTimer);
+  if (to === "review")
+    reviewTimer = setTimeout(lockReview, S.review_seconds * 1000);
   notice();
   if (to !== "review") {
     for (const field of ["pending", "reports", "metrics", "audit"])
@@ -783,7 +816,32 @@ function go(to) {
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
-async function load(to) {
+async function passkey(action, data) {
+  const create = action === "register-begin";
+  const parse = create
+    ? "parseCreationOptionsFromJSON"
+    : "parseRequestOptionsFromJSON";
+  if (
+    !window.PublicKeyCredential?.[parse] ||
+    !PublicKeyCredential.prototype.toJSON
+  )
+    throw Error("Use an up-to-date browser with passkey support.");
+  const options = await api(action, data);
+  const publicKey = PublicKeyCredential[parse](options.publicKey);
+  const result = await navigator.credentials[create ? "create" : "get"]({
+    publicKey,
+  });
+  closeEvents();
+  try {
+    await api(create ? "register-finish" : "verify-finish", {
+      credential: result.toJSON(),
+    });
+  } catch (err) {
+    sync();
+    throw err;
+  }
+}
+async function load(to, reviewPage = 0) {
   const updated = await api("state");
   S = updated;
   if (
@@ -792,7 +850,13 @@ async function load(to) {
     !updated.me.suspended &&
     updated.me.role !== "member"
   ) {
-    const review = await api("review", {});
+    if (!updated.me.passkey)
+      throw Error("Ask the operator to arrange passkey enrollment.");
+    if (!updated.me.staff_verified) {
+      await passkey("verify-begin", {});
+      return load("review", reviewPage);
+    }
+    const review = await api("review", { page: reviewPage });
     if (S !== updated) return;
     Object.assign(updated, review);
   } else if (to === "review") to = "mine";
@@ -892,7 +956,7 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     if (a === "posts") return await fetchPosts(id || null, el);
-    if (a === "review") return await load("review");
+    if (a === "review") return await load("review", id || 0);
     if (await special(a, id)) return;
     go(a);
   } catch (e) {
@@ -953,6 +1017,10 @@ document.addEventListener("submit", async (ev) => {
       goal = d.goal || goal;
       query = d.query || "";
       return await load(page);
+    }
+    if (a === "register-begin") {
+      await passkey(a, d);
+      return await load("security");
     }
     await send(a, d);
   } catch (e) {
@@ -1136,23 +1204,31 @@ function more() {
         (u.until_at > Date.now() / 1000
           ? b("Stop listing me", "stop", "outline")
           : "") +
-        form(
-          "helper",
-          select("Topic you’ve experienced", "topic", S.topics, topic) +
-            select("Support you can offer", "goal", S.goals, goal) +
-            select("A student feels overwhelmed. What comes first?", "answer", [
-              "Choose one",
-              "Tell them exactly what to do",
-              "Ask what would help",
-            ]) +
-            check(
-              "I have faced this issue and agree to these boundaries.",
-              "training",
-              true,
-            ) +
-            check("List my alias for one hour.", "opt", true),
-          "Offer support",
-        ) +
+        (!u.helper_approved
+          ? empty(
+              "A pilot operator must confirm your age and training before you can offer support. Ask for a review using your Peer alias. Do not post identification documents here.",
+            )
+          : form(
+              "helper",
+              select("Topic you’ve experienced", "topic", S.topics, topic) +
+                select("Support you can offer", "goal", S.goals, goal) +
+                select(
+                  "A student feels overwhelmed. What comes first?",
+                  "answer",
+                  [
+                    "Choose one",
+                    "Tell them exactly what to do",
+                    "Ask what would help",
+                  ],
+                ) +
+                check(
+                  "I have faced this issue and agree to these boundaries.",
+                  "training",
+                  true,
+                ) +
+                check("List my alias for one hour.", "opt", true),
+              "Offer support",
+            )) +
         "</details>"
       );
     }
@@ -1283,6 +1359,12 @@ function more() {
                 "</article>",
             )
             .join("") || empty("Nothing waiting for review.")) +
+        (S.review_page
+          ? b("Previous review page", "review", "outline", S.review_page - 1)
+          : "") +
+        (S.review_more
+          ? b("Next review page", "review", "outline", S.review_page + 1)
+          : "") +
         (S.metrics
           ? "<h2>Pilot activity</h2><p>Unique accounts per step, except browser visits. Counts below five are hidden. Steps can occur independently.</p>" +
             Object.entries(S.metrics)

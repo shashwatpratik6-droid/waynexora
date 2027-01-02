@@ -47,7 +47,7 @@ $env:WAYNEXORA_DB = "$PWD\restored.db"
 python server.py metrics
 ```
 
-Only proceed after each command succeeds. The destination receives a new SQLCipher key protected by its own Windows account. Active authenticator seeds are reprotected for that account. Students keep their existing authenticators. Sessions, incomplete authenticator enrollments and helper listings are cleared. Confirm access, review restored roles and reapply deletions, suspensions and credential changes made after the snapshot before letting anyone sign in. Start with `python server.py` using the same database environment setting. Set up a fresh portable key for future backups of this restored database. Keep the old recovery file for retained archives.
+Only proceed after each command succeeds. The destination receives a new SQLCipher key protected by its own Windows account. Active authenticator seeds are reprotected for that account. Students keep their existing authenticators. Sessions, incomplete authenticator enrollments, helper listings and approvals, staff roles and registered passkeys are cleared. Verify staff independently, re-enroll their passkeys and grant roles again using the [operator workflow](README.md#operator-workflow). Recheck helpers. Confirm access and reapply deletions, suspensions and credential changes made after the snapshot before letting anyone sign in. Start with `python server.py` using the same database environment setting. Set up a fresh portable key for future backups of this restored database. Keep the old recovery file for retained archives.
 
 ## Operations and limits
 

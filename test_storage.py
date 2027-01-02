@@ -13,6 +13,38 @@ class StorageTests(unittest.TestCase):
         self.addCleanup(setattr, server, "DB", server.DB)
         server.DB = str(self.path)
 
+    def test_upgrade_five(self):
+        vault.initialize(server.DB)
+        server.baseline()
+        with closing(server.db()) as c, c:
+            for script in [
+                "migration.sql",
+                "migration2.sql",
+                "migration3.sql",
+                "migration4.sql",
+                "migration5.sql",
+            ]:
+                c.executescript(Path(script).read_text())
+            c.execute(
+                "insert into users(id,alias,role,helper) values('a','A','admin',1),('b','B','member',0)"
+            )
+            c.execute("insert into sessions values('old','a',unixepoch()+300)")
+            c.execute("insert into requests(sender,recipient) values('b','a')")
+            c.execute("insert into entries(owner,body) values('b','Private draft')")
+        server.init()
+        server.init()
+        with closing(server.db()) as c:
+            self.assertEqual(c.execute("pragma user_version").fetchone()[0], 6)
+            self.assertFalse(c.execute("select * from sessions").fetchone())
+            self.assertFalse(c.execute("select * from users where helper=1").fetchone())
+            self.assertEqual(
+                c.execute("select status from requests").fetchone()[0], "pending"
+            )
+            self.assertEqual(
+                c.execute("select body from entries").fetchone()[0], "Private draft"
+            )
+            vault.verify(c)
+
     def test_convert_and_restore_legacy(self):
         from unittest.mock import patch
 

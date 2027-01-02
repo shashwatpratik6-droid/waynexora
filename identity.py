@@ -105,6 +105,7 @@ def issue(app, cookie, revoke=False):
         app.uid,
     )
     app.cookies.append(cookie("wn", token, 28800))
+    return digest(token)
 
 
 def authenticate(app, a, d, cookie):

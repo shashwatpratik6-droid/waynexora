@@ -78,7 +78,7 @@ def setup(db, path):
 def check_db(c):
     vault.verify(c)
     version = c.execute("pragma user_version").fetchone()[0]
-    if version not in (2, 3, 4, 5):
+    if version not in (2, 3, 4, 5, 6):
         raise ValueError("Unsupported schema")
     c.execute("select id,alias from users limit 0")
     return version
@@ -123,6 +123,7 @@ def prepare(c, restoring):
                     wrapped = vault.reveal(seed)
                 c.execute("update users set totp=? where id=?", (wrapped, uid))
         if restoring:
+            vault.reset_privileges(c, version)
             c.execute(
                 "insert into audit(actor,action,target) values('operator','portable restore','database')"
             )
