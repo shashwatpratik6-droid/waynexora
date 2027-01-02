@@ -460,7 +460,7 @@ class PilotTest(unittest.TestCase):
             self.assertFalse(
                 copy.execute("select count(*) from sessions").fetchone()[0]
             )
-            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], 6)
+            self.assertEqual(copy.execute("pragma user_version").fetchone()[0], server.SCHEMA)
             for table in (
                 "staff_proofs",
                 "key_challenges",

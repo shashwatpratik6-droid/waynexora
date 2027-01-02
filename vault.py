@@ -190,6 +190,9 @@ def reset_privileges(c, version):
     if version >= 6:
         c.execute("delete from helper_clearance")
         c.execute("delete from staff_keys")
+    if version >= 7:
+        c.execute("update mentor_profiles set available=0")
+        c.execute("update sessions_booked set status='cancelled' where status in ('requested','accepted')")
     if version >= 1:
         c.execute("update users set role='member' where role<>'member'")
 

@@ -1,0 +1,76 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0911;
+  --bg-glow: radial-gradient(ellipse at 76% 24%, #25144288, transparent 52%);
+  --surface: #14101f;
+  --surface-2: #1c162c;
+  --surface-3: #251d3a;
+  --card-grad: linear-gradient(125deg, #231834b8, #13101ce0);
+  --border: #3d3150;
+  --border-strong: #6d5b8c;
+  --border-soft: #ffffff14;
+  --text: #faf8ff;
+  --text-muted: #c6bfd6;
+  --text-dim: #a89fc0;
+  --accent: #b79aff;
+  --accent-strong: #cab4ff;
+  --accent-grad: linear-gradient(115deg, #cbb5ff, #a78bfa);
+  --accent-ink: #180c2c;
+  --accent-soft: #31214e;
+  --success: #5ce0a8;
+  --success-bg: #153428;
+  --warn: #f6c465;
+  --warn-bg: #362812;
+  --danger: #ff8e9b;
+  --danger-bg: #3a1a22;
+  --input-bg: #0f0b18;
+  --bubble-other: #2c223b;
+  --bubble-own: #4a2f76;
+  --header-bg: #0b0911d9;
+  --shadow: 0 24px 64px #00000070;
+  --radius-sm: 10px;
+  --radius: 18px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f4fb;
+  --bg-glow: radial-gradient(ellipse at 76% 18%, #e4d9ffaa, transparent 52%);
+  --surface: #ffffff;
+  --surface-2: #f0ecf8;
+  --surface-3: #e5def5;
+  --card-grad: linear-gradient(135deg, #ffffff, #f2edfa);
+  --border: #d8cee9;
+  --border-strong: #9c88c4;
+  --border-soft: #1b113018;
+  --text: #1c132c;
+  --text-muted: #4b3f63;
+  --text-dim: #63577c;
+  --accent: #5f3dc4;
+  --accent-strong: #4c2ca8;
+  --accent-grad: linear-gradient(115deg, #6f4ee0, #5b38c2);
+  --accent-ink: #ffffff;
+  --accent-soft: #e9e0ff;
+  --success: #0d7a4f;
+  --success-bg: #dff7ec;
+  --warn: #925c06;
+  --warn-bg: #fdf1d6;
+  --danger: #b4233b;
+  --danger-bg: #fde7eb;
+  --input-bg: #ffffff;
+  --bubble-other: #ede8f6;
+  --bubble-own: #5f3dc4;
+  --header-bg: #f6f4fbe8;
+  --shadow: 0 20px 52px #24134522;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

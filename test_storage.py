@@ -45,7 +45,7 @@ class StorageTests(unittest.TestCase):
                 saved.execute("select body from entries").fetchone()[0], "Private draft"
             )
         with closing(server.db()) as c:
-            self.assertEqual(c.execute("pragma user_version").fetchone()[0], 6)
+            self.assertEqual(c.execute("pragma user_version").fetchone()[0], server.SCHEMA)
             self.assertFalse(c.execute("select * from sessions").fetchone())
             self.assertFalse(c.execute("select * from users where helper=1").fetchone())
             self.assertEqual(
@@ -67,7 +67,7 @@ class StorageTests(unittest.TestCase):
         real_verify = vault.verify
 
         def reject_new(c):
-            if c.execute("pragma user_version").fetchone()[0] == 6:
+            if c.execute("pragma user_version").fetchone()[0] == server.SCHEMA:
                 raise ValueError("incomplete")
             real_verify(c)
 

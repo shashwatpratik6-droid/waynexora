@@ -47,3 +47,11 @@ Reference controls include [OWASP session management](https://cheatsheetseries.o
 - An approved hosting design with TLS, encrypted volumes, isolated service identities, managed staff devices, centralized limits and external tamper-resistant audit monitoring. Existing throttling and audit triggers are local controls.
 - A separate-device recovery drill, tested credential rotation and retention enforcement across all copies. Local administrators and the running service can read content. Chat lacks end-to-end encryption.
 - Multi-hour capacity testing beyond the local 24-account exercises, physical-device and assistive-technology testing, multilingual safety evaluation and disclosure review for aggregate metrics. No live provider validation or public rollout is included.
+
+## Schema 7 additions
+
+- Additive `migration7.sql` preserves all existing v6 accounts, messages, entries, audit triggers, MFA seeds, passkeys, and helper clearances inside the existing locked snapshot + transactional upgrade flow (`vault.verify()` enforced before and after).
+- Submitting a helper application never grants `eligible_helpers` clearance automatically; human approval via operator CLI or passkey-verified admin action (`admin-mentor-review`, self-approval blocked) is required.
+- Unified search (`journey.search_all`) enforces server-side ACLs: private notes, drafts, withdrawn stories, *My Journey* goals/logs, and other users' direct messages are never returned.
+- `phone_preview.py` refuses to open `waynexora.db`, runs strictly against an ephemeral fictional temp database, gates access behind a 6-character pairing code, optionally locks to one phone IPv4, disables external AI, auto-expires, and wipes the temp database on exit.
+- `portable.py` accepts schema versions 2–7; `vault.reset_privileges()` resets live mentor availability and active bookings alongside staff keys, helper clearance, and sessions on restore.

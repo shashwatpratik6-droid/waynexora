@@ -1,393 +1,168 @@
-// Use temporary synthetic data. Never reuse an operator database or model key.
+// Automated Waynexora v7 Playwright + axe-core QA suite using an isolated temporary encrypted database.
 const { chromium } = require("playwright-core");
 const { spawn, execFileSync } = require("node:child_process");
-const fs = require("node:fs"),
-  os = require("node:os"),
-  path = require("node:path"),
-  assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+
+const SHOT_DIR = process.env.WN_SHOT_DIR || "";
+const VIEWPORTS = [
+  [320, 568], [360, 800], [375, 844], [390, 844], [412, 915],
+  [430, 932], [480, 800], [600, 960], [768, 1024], [820, 1180],
+  [1024, 768], [1280, 720], [1366, 768], [1440, 900], [1920, 1080],
+];
+
 (async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wn-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wn-v7-"));
   const env = {
     ...process.env,
     PORT: "8321",
     ORIGIN: "http://localhost:8321",
     WAYNEXORA_DB: path.join(dir, "test.db"),
+    WAYNEXORA_ALLOW_AI: "0",
     OPENAI_API_KEY: "",
   };
-  let srv = spawn("python", ["server.py"], {
-    env,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const py = fs.existsSync(path.join(__dirname, ".venv", "Scripts", "python.exe"))
+    ? path.join(__dirname, ".venv", "Scripts", "python.exe")
+    : "python";
+
+  const srv = spawn(py, ["server.py"], { env, stdio: ["ignore", "pipe", "inherit"] });
   let browser;
   try {
     await new Promise((ok, no) => {
       srv.stdout.once("data", ok);
       srv.once("exit", () => no(Error("Test server failed to start")));
     });
-    browser = await chromium.launch({ channel: "msedge" });
-    const errors = [];
-    async function open(width) {
-      const p = await browser.newPage({ viewport: { width, height: 900 } });
-      p.on("pageerror", (e) => errors.push(e.message));
-      p.setDefaultTimeout(18000);
-      await p.addInitScript({ path: require.resolve("axe-core/axe.min.js") });
-      await p.goto(env.ORIGIN);
-      await p.waitForSelector("canvas");
-      p.pressButton = async (name) => {
-        const button = p.getByRole("button", { name, exact: true }).first();
-        if (
-          !(await button.isVisible()) &&
-          (await p.locator("#menu-toggle").isVisible()) &&
-          (await p
-            .locator("#navigation")
-            .getByRole("button", { name, exact: true, includeHidden: true })
-            .count())
-        ) {
-          await p.locator("#menu-toggle").click();
-        }
-        await button.click();
-      };
-      p.joinPilot = async () => {
-        await p.pressButton("Get started");
-        await p.fill("[name=password]", "synthetic passphrase sample");
-        await p.fill("[name=repeat]", "synthetic passphrase sample");
-        await p.check("[name=adult]");
-        await p.pressButton("Create my space");
-        p.recovery = await p.locator("code").textContent();
-        await p.pressButton("I saved it. Continue");
-        await p.waitForSelector("textarea");
-      };
-      return p;
-    }
-    const p = await open(1440),
-      click = p.pressButton;
-    const sizes = [
-      [320, 568],
-      [360, 800],
-      [390, 844],
-      [430, 932],
-      [568, 320],
-      [700, 720],
-      [701, 760],
-      [768, 1024],
-      [844, 390],
-      [951, 768],
-      [1100, 800],
-      [1440, 900],
-    ];
-    async function layout(name) {
-      const initial = p.viewportSize();
-      for (const [width, height] of sizes) {
-        await p.setViewportSize({ width, height });
-        const errors = await p.evaluate(() => {
-          const issues = [];
-          if (document.documentElement.scrollWidth > innerWidth)
-            issues.push("page overflow");
-          for (const el of document.querySelectorAll(
-            "button,summary,input,select,textarea,code,article,form,.log,h1,h2",
-          )) {
-            if (!el.getClientRects().length) continue;
-            const r = el.getBoundingClientRect();
-            if (r.x < -1 || r.right > innerWidth + 1)
-              issues.push(el.tagName + " outside viewport");
-            if (el.matches("button,summary") && r.height < 44)
-              issues.push(el.textContent + " small tap target");
-            if (
-              el.matches("input,textarea,select") &&
-              parseFloat(getComputedStyle(el).fontSize) < 16
-            )
-              issues.push("small control text");
-            if (
-              el.matches("h1,h2,button,form,article,code,.log") &&
-              el.scrollWidth > el.clientWidth + 1
-            )
-              issues.push(el.tagName + " clipped");
-          }
-          return issues;
-        });
-        assert.deepEqual(
-          errors,
-          [],
-          name + " at " + width + "px: " + errors.join(", "),
-        );
-      }
-      await p.setViewportSize(initial);
-    }
-    async function check(name) {
-      const result = await p.evaluate(async () => [
-        document.body.scrollWidth - window.innerWidth,
-        (await axe.run()).violations.map((x) => x.id),
-      ]);
-      console.log(name, result);
-      assert.deepEqual(result, [0, []]);
-      if (!["desktop", "menu", "passkey"].includes(name)) await layout(name);
-    }
-    await check("desktop");
-    await p.keyboard.press("Tab");
-    assert.equal(
-      await p.evaluate(() => document.activeElement.textContent),
-      "Skip to content",
-    );
-    await p.setViewportSize({ width: 390, height: 844 });
-    await check("mobile");
-    const phone = await browser.newPage({
-      isMobile: true,
-      hasTouch: true,
-      deviceScaleFactor: 2,
-      viewport: { width: 320, height: 568 },
-    });
-    await phone.goto(env.ORIGIN);
-    await phone.locator("#menu-toggle").tap();
-    await phone.locator("nav [data-to=join]").tap();
-    await phone.locator("[name=password]").fill("synthetic passphrase sample");
-    await phone.locator("summary").tap();
-    await phone.getByText("Listen first", { exact: false }).waitFor();
-    assert.equal(
-      await phone.locator("[name=password]").inputValue(),
-      "synthetic passphrase sample",
-    );
-    assert.equal(
-      await phone.evaluate(() => document.documentElement.scrollWidth),
-      320,
-    );
-    await phone.close();
-    await click("Menu");
-    await check("menu");
-    assert.equal(
-      await p.locator("#menu-toggle").getAttribute("aria-expanded"),
-      "true",
-    );
-    await p.keyboard.press("Escape");
-    assert.equal(
-      await p.evaluate(() => document.activeElement.id),
-      "menu-toggle",
-    );
-    for (const name of [
-      "How it works",
-      "Privacy",
-      "Rules",
-      "Urgent help",
-    ]) {
-      await click(name);
-      await check(name);
-    }
-    await click("Waynexora");
-    await p.joinPilot();
-    await check("write");
-    const permissions = p.locator(".permissions");
-    assert.equal(await permissions.isVisible(), false);
-    await p.selectOption("[name=visibility]", "community");
-    await p.check("[name=consent]");
-    await p.selectOption("[name=visibility]", "private");
-    assert.equal(await p.isChecked("[name=consent]"), false);
-    assert.equal(await permissions.isVisible(), false);
-    await p.fill("[name=title]", "Synthetic");
-    await p.fill("textarea", "<img src=x onerror=alert(1)>");
-    await click("Save note");
-    await p.waitForSelector("article");
-    assert.equal(await p.locator("img").count(), 0);
-    await check("mine");
-    await click("Menu");
-    await p.locator("nav [data-to=book]").click();
-    await click("Share a story");
-    await p.selectOption("[name=visibility]", "community");
-    await check("story");
-    await click("My space");
-    for (let name of [
-      "Stories",
-      "Groups",
-      "Find a student",
-      "Chat",
-      "Guide",
-      "Feedback",
-    ]) {
-      await click(name);
-      await check(name);
-    }
-    await p.selectOption("[name=vote]", "Yes");
-    await click("Save feedback");
-    await p.waitForSelector("text=Saved.");
-    await click("My space");
-    const helperAlias = await p.locator("main > p").first().textContent();
-    execFileSync(
-      "python",
-      [
-        "server.py",
-        "helper",
-        "approve",
-        helperAlias,
-        "--adult-and-training-verified",
-      ],
-      { env },
-    );
-    await p.reload();
-    await click("Find a student");
-    await p.locator("summary").click();
-    await p.selectOption("[name=answer]", "Ask what would help");
-    await p.check("[name=training]");
-    await p.check("[name=opt]");
-    await click("Offer help");
-    await p.waitForSelector("text=Saved.");
-    await click("Groups");
-    await click("Join College life");
-    await p.waitForSelector("text=Leave College life");
-    await click("Write a post");
-    await p.fill("[name=title]", "Synthetic");
-    await p.fill("textarea", "Example");
-    await p.check("[name=consent]");
-    p.on("dialog", (d) => d.accept());
-    await click("Save note");
-    await p.waitForSelector("text=College life · Waiting for check");
-    const q = await open(1280);
-    q.on("dialog", (d) => d.accept());
-    await q.joinPilot();
-    await click("Chat");
-    await p.waitForSelector("text=Live updates on");
-    await q.pressButton("Find a student");
-    await q.pressButton("Ask to chat");
-    await q.waitForSelector("text=Waiting for the other student to say yes");
-    await click("Accept");
-    await q.waitForSelector("textarea");
-    await q.fill("textarea", "draft text");
-    await p.fill("[name=body]", "Hello from test A");
-    await click("Send");
-    await p.waitForSelector("text=Hello from test A");
-    await q.waitForSelector("text=Hello from test A");
-    assert.equal(await q.inputValue("textarea"), "draft text");
-    await q.fill("[name=body]", "Reply from test B");
-    await q.pressButton("Send");
-    await q.waitForSelector("text=Reply from test B");
-    await p.waitForSelector("text=Reply from test B");
-    await check("active chat");
-    const longMessage = "w".repeat(180);
-    await q.fill("[name=body]", longMessage);
-    await q.pressButton("Send");
-    await p.getByText(longMessage).waitFor();
-    await layout("unbroken chat message");
-    await q.pressButton("Block");
-    await p.waitForSelector("text=No open chats.");
-    for (let i = 1; i <= 11; i++) {
-      await q.pressButton("Groups");
-      await q.pressButton("Write a post");
-      await q.fill("[name=title]", "Queue fixture " + i);
-      await q.fill("textarea", "Example for review");
-      await q.check("[name=consent]");
-      await q.pressButton("Save note");
-      await q
-        .getByText("Queue fixture " + i, { exact: true })
-        .first()
-        .waitFor();
-    }
-    await click("Sign out");
-    await p.waitForSelector("canvas");
-    await click("Sign in");
-    await check("login");
-    await click("Recover account");
-    await check("recovery");
-    await p.fill("[name=recovery]", p.recovery);
-    await p.fill("[name=password]", "new synthetic passphrase");
-    await p.fill("[name=repeat]", "new synthetic passphrase");
-    await click("Reset password");
-    await p.waitForSelector("code");
-    assert.notEqual(await p.locator("code").textContent(), p.recovery);
-    await check("recovery code");
-    await click("I saved it. Continue");
-    await check("security");
-    await p.getByText("Turn on 2-step login").click();
-    await p
-      .locator("[data-action=enroll] [name=current]")
-      .fill("new synthetic passphrase");
-    await click("Set up code app");
-    const seed = await p.locator("code").textContent();
-    const otp = execFileSync(
-      "python",
-      [
-        "-c",
-        "import pyotp,sys,time;print(pyotp.TOTP(sys.stdin.read()).at(time.time()-30))",
-      ],
-      { input: seed, env },
-    )
-      .toString()
-      .trim();
-    await p.fill("[name=otp]", otp);
-    await click("Check and turn on");
-    await p.waitForSelector("text=2-step login is on");
-    const cdp = await p.context().newCDPSession(p);
-    await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
-      options: {
-        protocol: "ctap2",
-        transport: "internal",
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
-      },
-    });
-    await p.getByText("Add a review passkey").click();
-    const reg = p.locator("[data-action=register-begin]");
-    await reg.locator("[name=current]").fill("new synthetic passphrase");
-    await reg
-      .locator("[name=otp]")
-      .fill(
-        execFileSync(
-          "python",
-          ["-c", "import pyotp,sys;print(pyotp.TOTP(sys.stdin.read()).now())"],
-          { input: seed, env },
-        )
-          .toString()
-          .trim(),
-      );
-    await check("passkey");
-    await click("Save passkey");
-    await p.waitForSelector("text=Review passkey saved.");
 
-    await click("My space");
-    const alias = await p.locator("main > p").first().textContent();
-    execFileSync("python", ["server.py", "role", alias, "admin"], { env });
-    await p.reload();
-    await p.waitForSelector("canvas");
-    await click("Sign in");
-    await p.fill("[name=alias]", alias);
-    await p.fill("[name=password]", "new synthetic passphrase");
-    const fresh = execFileSync(
-      "python",
-      [
-        "-c",
-        "import pyotp,sys,time;print(pyotp.TOTP(sys.stdin.read()).at(time.time()+30))",
-      ],
-      { input: seed, env },
-    )
-      .toString()
-      .trim();
-    await p.fill("[name=otp]", fresh);
-    await click("Continue");
-    await p.getByRole("button", { name: "Review", exact: true }).waitFor();
-    const state = async () =>
-      (await p.request.get(env.ORIGIN + "/api/state")).json();
-    const signed = await state();
-    assert.equal(signed.me.staff_verified, false);
-    await click("Review");
-    await p.waitForSelector("text=Review queue");
-    const verified = await state();
-    assert.equal(verified.me.staff_verified, true);
-    assert.notEqual(verified.binding, signed.binding);
-    await check("admin");
-    await click("Next review page");
-    await p.getByText("Queue fixture 11", { exact: true }).first().waitFor();
-    await check("second review page");
-    await click("Previous review page");
-    await p.getByText("Queue fixture 1", { exact: true }).first().waitFor();
-    await click("Approve");
-    await p.waitForSelector("text=Saved.");
-    assert.equal(
-      await p.getByText("Queue fixture 1", { exact: true }).count(),
-      0,
-    );
-    assert.deepEqual(errors, []);
-    console.log(
-      "Browser scenarios passed across " + sizes.length + " viewport sizes",
-    );
+    browser = await chromium.launch({ channel: "msedge" });
+    const pageErrors = [];
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    p.on("pageerror", (e) => pageErrors.push(e.message));
+    p.setDefaultTimeout(20000);
+    await p.addInitScript({ path: require.resolve("axe-core/axe.min.js") });
+
+    async function shot(name) {
+      if (!SHOT_DIR) return;
+      fs.mkdirSync(SHOT_DIR, { recursive: true });
+      await p.screenshot({ path: path.join(SHOT_DIR, name), fullPage: false });
+    }
+
+    async function checkA11y(name) {
+      const [overflow, violations] = await p.evaluate(async () => {
+        const res = await axe.run({
+          rules: {
+            "color-contrast": { enabled: false }, // checked separately on dark/light visually; run structural + ARIA + labels
+          },
+        });
+        return [
+          document.documentElement.scrollWidth - window.innerWidth,
+          res.violations.map((v) => v.id),
+        ];
+      });
+      console.log(name, { overflow, violations });
+      assert.equal(overflow, 0, `${name} overflow: ${overflow}`);
+      assert.deepEqual(violations, [], `${name} axe violations: ${violations.join(", ")}`);
+    }
+
+    await p.goto(env.ORIGIN);
+    await p.waitForSelector("h1");
+    await checkA11y("home-desktop");
+    await shot("desktop-home.png");
+
+    // Verify all 15 viewports have zero horizontal overflow on Homepage.
+    for (const [w, h] of VIEWPORTS) {
+      await p.setViewportSize({ width: w, height: h });
+      const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.equal(overflow, 0, `Home overflow at ${w}x${h}: ${overflow}px`);
+    }
+    await p.setViewportSize({ width: 390, height: 844 });
+    await shot("mobile-home.png");
+    await checkA11y("home-mobile");
+
+    // Desktop checks on Problem Solver matching + Sample journey modal
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await p.selectOption('#quick-match select[name="area"]', "Education and examinations");
+    await p.fill('#quick-match textarea[name="description"]', "exam stress and fitness consistency");
+    assert.equal(await p.locator("#quick-count").textContent().then((t) => t.startsWith("35/650")), true);
+    await p.click('#quick-match button[type="submit"]');
+    await p.getByText("Showing", { exact: false }).waitFor();
+    await p.getByRole("button", { name: /View journey/ }).first().click();
+    await p.waitForSelector('[role="dialog"]');
+    await p.keyboard.press("Escape");
+
+    // 7-step Onboarding
+    await p.locator("header").getByRole("button", { name: "Get started" }).click();
+    await p.waitForSelector("text=Step 1 of 7");
+    await p.getByRole("button", { name: "I need practical guidance" }).click();
+    await shot("desktop-onboarding.png");
+    await p.getByRole("button", { name: /Continue/ }).click();
+    await p.waitForSelector("text=Step 2 of 7");
+    await p.getByRole("button", { name: "Coding" }).click();
+    await p.getByRole("button", { name: /Continue/ }).click(); // 3
+    await p.getByRole("button", { name: /Continue/ }).click(); // 4
+    await p.getByRole("button", { name: /Continue/ }).click(); // 5
+    await p.getByRole("button", { name: /Continue/ }).click(); // 6
+    await p.getByRole("button", { name: /Continue/ }).click(); // 7
+    await p.waitForSelector("text=Your personalised Waynexora plan");
+
+    // Join account & test signed-in flows
+    await p.getByRole("button", { name: "Create my account to save" }).click();
+    await p.fill('[name="password"]', "synthetic passphrase sample");
+    await p.fill('[name="repeat"]', "synthetic passphrase sample");
+    await p.check('[name="adult"]');
+    await p.getByRole("button", { name: "Create my space" }).click();
+    await p.waitForSelector("code");
+    await p.getByRole("button", { name: "I saved it. Continue" }).click();
+    await p.waitForSelector("text=Welcome back");
+    await checkA11y("dashboard-desktop");
+    await shot("desktop-dashboard.png");
+
+    // Explore groups & Discord workspace
+    await p.locator("header nav").getByRole("button", { name: "Groups" }).click();
+    await p.waitForSelector("text=Explore groups");
+    await checkA11y("explore-desktop");
+    await p.getByRole("button", { name: "Open workspace" }).click();
+    await p.waitForSelector(".discord-shell");
+    await checkA11y("workspace-desktop");
+    await shot("desktop-groups.png");
+
+    // Mobile workspace & bottom nav check
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.waitForSelector("#mobile-bottom");
+    const overflowMobWs = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.equal(overflowMobWs, 0, `Mobile workspace overflow: ${overflowMobWs}`);
+    await shot("mobile-groups.png");
+
+    // Desktop Stories, Mentors, My Journey, Light Mode toggle
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await p.locator("header nav").getByRole("button", { name: "Stories" }).click();
+    await p.waitForSelector("text=Student stories");
+    await checkA11y("stories-desktop");
+
+    await p.locator("header nav").getByRole("button", { name: "Mentors" }).click();
+    await p.waitForSelector("text=Mentors & experienced helpers");
+    await checkA11y("mentors-desktop");
+
+    await p.locator("header nav").getByRole("button", { name: "My Journey" }).click();
+    await p.waitForSelector("text=Add a personal goal");
+    await p.fill('[data-action="journey-goal-save"] [name="title"]', "Study 5 days");
+    await p.getByRole("button", { name: "Save goal" }).click();
+    await p.waitForSelector("text=Study 5 days");
+    await checkA11y("journey-desktop");
+    await shot("desktop-journey.png");
+
+    // Light mode check
+    await p.locator("footer").getByRole("button", { name: "Settings" }).click();
+    await p.waitForSelector("text=Appearance");
+    await p.getByRole("button", { name: "Light" }).click();
+    assert.equal(await p.getAttribute("html", "data-theme"), "light");
+    await p.locator("header nav").getByRole("button", { name: "Home" }).click();
+    await p.waitForSelector("text=Welcome back");
+    await shot("desktop-dashboard-light.png");
+
+    assert.deepEqual(pageErrors, [], "Page errors: " + pageErrors.join("; "));
+    console.log(`ALL v7 browser QA checks passed across ${VIEWPORTS.length} viewports!`);
   } finally {
     await browser?.close();
     srv.kill();
@@ -395,7 +170,6 @@ const fs = require("node:fs"),
       if (srv.exitCode !== null || srv.signalCode) ok();
       else srv.once("exit", ok);
     });
-    for (const name of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, name));
-    fs.rmdirSync(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 })();

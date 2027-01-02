@@ -103,7 +103,14 @@ PORT = int(os.getenv("PORT", "8000"))
 ORIGIN = os.getenv("ORIGIN", f"http://127.0.0.1:{PORT}")
 
 
-SCHEMA = 6
+import matching
+import communities
+import experiences
+import mentors
+import journey
+import admin_api
+
+SCHEMA = 7
 
 
 def upgrade(c):
@@ -267,13 +274,18 @@ class Pilot:
     def state(self):
         u = self.u
         me = self.uid
+        pref_bundle = journey.get_preferences(self) if u else None
         out = dict(
             topics=TOPICS,
             goals=GOALS,
+            broad_areas=matching.BROAD_AREAS,
             me=None,
             line=self.one("select show_line from settings")[0],
             ai=bool(model_key()),
             samples=SAMPLES,
+            interests=[r[0] for r in self.run("select name from interests where active=1 order by id")],
+            challenges=[r[0] for r in self.run("select name from challenge_categories where active=1 order by id")],
+            guidelines_text=(self.one("select body from guidelines_versions order by id desc limit 1") or [""])[0],
         )
         if not u:
             if not re.fullmatch("[0-9a-f]{32}", self.visitor):
@@ -301,6 +313,12 @@ class Pilot:
             )[0],
         )
         out["binding"] = digest("browser:" + self.token)
+        out["preferences"] = pref_bundle["preferences"]
+        out["profile"] = pref_bundle["profile"]
+        out["notification_prefs"] = pref_bundle["notification_prefs"]
+        out["unread_notifications"] = self.one(
+            "select count(*) from notifications where owner=? and read_at is null", me
+        )[0]
         out["security"] = self.all(
             "select event,at from security_events where owner=? order by id desc limit 8",
             me,
@@ -309,11 +327,14 @@ class Pilot:
         if u["suspended"]:
             return out
         out["mine"] = self.all(
-            "select id,topic,goal,campus,kind,title,body,status,visibility,extra,ai,parent from entries where owner=? order by id desc",
+            "select id,topic,goal,campus,kind,title,body,status,visibility,extra,ai,parent,draft,withdrawn,community_id,channel_id from entries where owner=? order by id desc",
             me,
         )
         out["groups"] = [
             r[0] for r in self.run("select topic from groups_joined where owner=?", me)
+        ]
+        out["joined_communities"] = [
+            r[0] for r in self.run("select community_id from community_members where owner=?", me)
         ]
         out["peers"] = [
             dict(alias=p["alias"], topic=p["topic"], goal=p["goal"])
@@ -331,7 +352,7 @@ class Pilot:
         ]
         out["requests"] = self.chats()
         vote = self.one(
-            "select vote,helpful,again,actions,reason,followup from votes where owner=?",
+            "select vote,helpful,again,actions,reason,followup,understood,next_step,recommend,improve,stopped,want_helper,want_communities from votes where owner=?",
             me,
         )
         out["vote"] = dict(vote) if vote else {}
@@ -345,11 +366,19 @@ class Pilot:
 
     def history(self, rid, before=2**63 - 1):
         rows = self.all(
-            "select m.id,m.body,m.created,u.alias from messages m join users u on m.owner=u.id where request_id=? and m.id<? order by m.id desc limit 51",
+            "select m.id,m.body,m.created,m.reply_to,m.edited_at,m.deleted_at,m.client_id,u.alias from messages m join users u on m.owner=u.id where request_id=? and m.id<? order by m.id desc limit 51",
             rid,
             before,
         )
-        return dict(messages=rows[:50][::-1], more=len(rows) > 50)
+        msgs = []
+        for r in rows[:50][::-1]:
+            if r["deleted_at"]:
+                r["body"] = "This message was deleted."
+            r["reactions"] = [
+                x[0] for x in self.run("select emoji from message_reactions where message_id=?", r["id"])
+            ]
+            msgs.append(r)
+        return dict(messages=msgs, more=len(rows) > 50)
 
     def feed(self, d):
         me = self.uid
@@ -450,6 +479,15 @@ class Pilot:
             "activate",
         ):
             return authenticate(self, a, d, cookie)
+        # Public read-only discovery endpoints (guests see only public/non-private metadata).
+        if a in ("recommend", "search"):
+            return journey.handle_action(self, a, d, safe, pick)
+        if a in ("community-list", "community-detail", "channel-posts"):
+            return communities.handle_action(self, a, d, safe, urgent, pick)
+        if a == "stories-list":
+            return experiences.handle_action(self, a, d, safe, urgent, pick, TOPICS, GOALS)
+        if a == "mentor-list":
+            return mentors.handle_action(self, a, d, safe, pick)
         require(u and u["adult"])
         if a in ("logout", "delete-account"):
             if a == "delete-account":
@@ -492,6 +530,23 @@ class Pilot:
             return {"ok": True}
         if a == "feed":
             return self.feed(d)
+        if a.startswith(("community-", "channel-")) or a == "pin-entry":
+            return communities.handle_action(self, a, d, safe, urgent, pick)
+        if a in ("story-save", "story-withdraw", "bookmark"):
+            return experiences.handle_action(self, a, d, safe, urgent, pick, TOPICS, GOALS)
+        if a.startswith(("mentor-", "session-")):
+            return mentors.handle_action(self, a, d, safe, pick)
+        if a in (
+            "preferences-save", "theme-save", "interest-suggest", "profile-save",
+            "problem-intake", "journey-load", "journey-goal-save", "journey-goal-delete",
+            "journey-log-save", "journey-log-delete", "journey-export",
+            "notifications-list", "notifications-read", "notifications-clear",
+            "notifications-prefs", "search-history", "search-history-clear",
+            "mute-user", "feedback-v2",
+        ):
+            return journey.handle_action(self, a, d, safe, pick)
+        if a.startswith("admin-") or a == "mod-note":
+            return admin_api.handle_action(self, a, d, DB, safe, pick)
         i = d.get("id")
         if i is not None and (type(i) != int or not 0 < i < 2**63):
             raise ValueError("Invalid selection.")
@@ -674,7 +729,7 @@ class Pilot:
             )
             self.event("request")
             self.audience = (me, p[0])
-        elif a in ("respond", "message", "block", "flag", "history"):
+        elif a in ("respond", "message", "message-edit", "message-delete", "message-react", "message-read", "block", "flag", "history"):
             r = self.one(
                 "select * from requests where id=? and (sender=? or recipient=?)",
                 i,
@@ -693,6 +748,44 @@ class Pilot:
                     and 0 < before < 2**63
                 )
                 return self.history(i, before)
+            if a == "message-edit":
+                mid = d.get("message_id")
+                require(type(mid) is int and mid > 0)
+                body = safe(d.get("body"))
+                if urgent(body):
+                    return {"urgent": True, "held": True}
+                require(
+                    self.run(
+                        "update messages set body=?,edited_at=CURRENT_TIMESTAMP where id=? and request_id=? and owner=? and deleted_at is null",
+                        body, mid, i, me,
+                    ).rowcount
+                )
+                return {"ok": True}
+            if a == "message-delete":
+                mid = d.get("message_id")
+                require(type(mid) is int and mid > 0)
+                require(
+                    self.run(
+                        "update messages set body='',deleted_at=CURRENT_TIMESTAMP where id=? and request_id=? and owner=?",
+                        mid, i, me,
+                    ).rowcount
+                )
+                return {"ok": True}
+            if a == "message-react":
+                mid = d.get("message_id")
+                emoji = pick(d.get("emoji"), ["❤️", "👍", "🙏", "💡", "🫂"])
+                require(type(mid) is int and mid > 0 and self.one("select id from messages where id=? and request_id=?", mid, i))
+                if not self.run("delete from message_reactions where message_id=? and owner=? and emoji=?", mid, me, emoji).rowcount:
+                    self.run("insert into message_reactions(message_id,owner,emoji) values(?,?,?)", mid, me, emoji)
+                return {"ok": True}
+            if a == "message-read":
+                mid = d.get("last_read_id", 0)
+                require(type(mid) is int and mid >= 0)
+                self.run(
+                    "insert into message_reads(request_id,owner,last_read_id) values(?,?,?) on conflict(request_id,owner) do update set last_read_id=max(last_read_id,excluded.last_read_id)",
+                    i, me, mid,
+                )
+                return {"ok": True}
             if a == "respond":
                 status = pick(d.get("status"), ["accepted", "declined", "closed"])
                 require(
@@ -706,6 +799,10 @@ class Pilot:
                     self.run(
                         "insert or ignore into events(owner,event) values(?,'accepted')",
                         peer,
+                    )
+                    self.run(
+                        "insert into notifications(owner,kind,title,preview,link_type,link_id) values(?,?,?,?,?,?)",
+                        peer, "chat", "Chat request accepted", "", "chat", i,
                     )
                 self.run("update requests set status=? where id=?", status, i)
             elif a == "block":
@@ -742,11 +839,28 @@ class Pilot:
                 body = safe(d.get("body"))
                 if urgent(body):
                     return {"urgent": True, "held": True}
+                cid_key = str(d.get("client_id") or "")[:64] or None
+                if cid_key:
+                    dup = self.one(
+                        "select id from messages where request_id=? and owner=? and client_id=?",
+                        i, me, cid_key,
+                    )
+                    if dup:
+                        return {"id": dup[0], "duplicate": True}
+                reply_to = d.get("reply_to")
+                if reply_to is not None:
+                    require(type(reply_to) is int and reply_to > 0 and self.one("select id from messages where id=? and request_id=?", reply_to, i))
                 self.run(
-                    "insert into messages(request_id,owner,body) values(?,?,?)",
+                    "insert into messages(request_id,owner,body,reply_to,client_id) values(?,?,?,?,?)",
                     i,
                     me,
                     body,
+                    reply_to,
+                    cid_key,
+                )
+                self.run(
+                    "insert into notifications(owner,kind,title,preview,link_type,link_id) values(?,?,?,?,?,?)",
+                    peer, "message", "New message", "", "chat", i,
                 )
         elif a == "vote":
             choices = ["Yes", "No", "Not sure"]
@@ -764,7 +878,7 @@ class Pilot:
                 ],
             )
             self.run(
-                "insert or replace into votes values(?,?,?,?,?,?,?)",
+                "insert or replace into votes(owner,vote,reason,helpful,again,actions,followup) values(?,?,?,?,?,?,?)",
                 me,
                 vote,
                 safe(d["reason"], 500) if d.get("reason") else "",
@@ -1165,6 +1279,10 @@ def stream(ck, uid):
                         "suspended": bool(app.u["suspended"]),
                         "role": app.u["role"],
                         "staff_verified": bool(app.staff),
+                        "unread_notifications": app.one(
+                            "select count(*) from notifications where owner=? and read_at is null",
+                            app.uid,
+                        )[0] if not app.u["suspended"] else 0,
                         "requests": [] if app.u["suspended"] else app.chats(),
                     }
             encoded = json.dumps(data, separators=(",", ":"))
@@ -1297,7 +1415,13 @@ class WebRequest:
         files = {
             "/": ("index.html", "text/html"),
             "/style.css": ("style.css", "text/css"),
+            "/styles-tokens.css": ("styles-tokens.css", "text/css"),
             "/app.js": ("app.js", "text/javascript"),
+            "/data.js": ("data.js", "text/javascript"),
+            "/views-core.js": ("views-core.js", "text/javascript"),
+            "/views-community.js": ("views-community.js", "text/javascript"),
+            "/views-experience.js": ("views-experience.js", "text/javascript"),
+            "/views-account.js": ("views-account.js", "text/javascript"),
             "/art.js": ("art.js", "text/javascript"),
         }
         if not post and p in files:
@@ -1369,6 +1493,11 @@ class WebRequest:
             "request",
             "respond",
             "message",
+            "message-edit",
+            "message-delete",
+            "message-react",
+            "session-book",
+            "session-update",
             "block",
             "suspend",
             "restore",

@@ -1,22 +1,33 @@
-# Waynexora
+# Waynexora (Schema 7)
 
-A local student peer support pilot for adults. Use fictional details only. No live safety team, emergency response, clinical care, university affiliation or public deployment. See [design decisions and provisional benchmark sources](PLAN.md).
+A local, privacy-first human experience and peer-support platform for students aged 18+. Use fictional details only during testing. No live safety team, emergency response, clinical care, university affiliation, paid APIs, or public deployment. See [competitive comparison & architecture](PLAN.md) and [security review](SECURITY.md).
 
-## Run on Windows
+## What's included in Schema 7
 
-Read the [operator checklist](SECURITY.md). Save and verify a backup with your existing version before upgrading. For an existing versioned database the app also makes a local encrypted backup, reads it back and applies pending migrations in one transaction. Failed backup or validation stops startup. Keep the portable backup separately. On first startup schema 6 ends staff sessions, turns off helper listings and preserves pending chat requests. Requests are paused and accepted chats stay read-only until the helper is cleared. Existing staff must return to member status to enroll a passkey.
+- **Problem Solver Homepage & Matching:** *"Someone has been where you are."*, 4-intent picker, *"What's on your mind?"* intake with 12 broad areas, 650-character live counter, 3 support styles, explainable local recommendation scorer (zero paid AI), and 5 clearly labeled **fake sample** journeys with accessible modals.
+- **7-Step Conversational Onboarding:** Explorable before signup; searchable 30+ interests, 29 challenge categories, participation mode, language, availability, avoid-topics, and personalised summary.
+- **Discord-Style Groups Workspace:** 27 editable starter groups (including `Exam Stress and Preparation` with 15 channels), icon rail, categorised channel sidebar (collapsible drawer on mobile), rules/welcome/mentor-support channels, join/leave/mute/unread/mark-read, bookmarks, pinned posts, and group request workflow.
+- **Experience Library & Structured Stories:** Optional 15-field story creator (draft, preview, submit for review, withdraw, bookmark), *"View journey"* modal, and clear separation between approved student stories and fake sample examples.
+- **Mentors & Free Text-Session Scheduling:** Helper application with orientation checklist + safety check, **human approval required** (no auto-badges), mentor discovery filters, availability slots, and free text-session booking lifecycle with private feedback.
+- **My Journey (Private Progress Tracking):** Personal goals with visual progress bars, optional mood check-ins (non-clinical), timeline entries (*what helped / didn't help / next step*), and JSON export.
+- **Real-Time Chat, Unified Search, Notifications & Feedback:** SSE live updates with auto-reconnect, message edit/delete/reply-to/reactions, client idempotency keys, draft preservation, unified ACL-safe search, notification center with quiet hours, and 10-question validation feedback.
+- **Dark / Light / System Theme & Mobile Bottom Nav:** Obsidian-violet dark mode default, accessible light mode, system default, 5-tab mobile bottom navigation (`Home`, `Groups`, `Chat`, `Explore`, `My space`), safe-area insets, and tested across 15 viewports (`320px`–`1920px`).
+- **Passkey-Protected Admin & Moderator Dashboard:** Moderation queue, reports/appeals, helper applications, group/channel creation & requests, announcements/resources/guidelines, real aggregate analytics with `<5` small-cell suppression, append-only audit log, and backup/DB health metadata.
+- **Isolated Wi-Fi Phone Testing:** Opt-in `Start Phone Testing.cmd` / `phone_preview.py` using a temporary fictional database, pairing code, optional phone IP lock, auto-expiry, and zero access to your real `waynexora.db`.
 
-Use Python 3.13 (tested with 3.13.15). The Windows runtime uses the pinned packages in requirements.txt, including Waitress, cryptography, fido2, PyOTP, pywin32 and sqlcipher3. Open PowerShell.
+## Run on Windows (existing DB stays untouched until you start server.py)
+
+Back up your existing `waynexora.db` before upgrading from Schema 6 to Schema 7. When `server.py` starts against an older versioned database, it automatically saves a `.dpapi.bak` snapshot, applies `migration7.sql` inside one writer transaction, and runs `vault.verify()`.
 
 ```powershell
 Set-Location D:\Waynexora
-python -m venv .venv
-$env:Path = "$PWD\.venv\Scripts;" + $env:Path
-python -m pip install --require-hashes -r requirements.txt
-python -m pip check
 $env:ORIGIN = "http://localhost:8000"
-python server.py
+.\.venv\Scripts\python.exe server.py
 ```
+
+## Local Wi-Fi Phone Testing (Fictional Data Only)
+
+Double-click `Start Phone Testing.cmd` (or run `.\.venv\Scripts\python.exe phone_preview.py`). It detects your active Wi-Fi IPv4, seeds a **temporary fictional database**, prints a 6-character pairing code and optional Windows Firewall allow/remove commands, disables external AI, and deletes the temporary DB on exit. Never enter real passwords over unencrypted local HTTP.
 
 Open http://localhost:8000 using this exact host. Set ORIGIN in each PowerShell window, including the one for operator commands. Without ORIGIN the app retains the older http://127.0.0.1:8000 address for members. Staff passkeys need localhost or a configured HTTPS domain. Switching host requires signing in again. Stop with Ctrl+C. On subsequent runs use .\.venv\Scripts\python.exe server.py or run the Path command above first. Use a second browser profile for another student. Sessions expire after eight hours at most. Inactivity ends member sessions after 30 minutes and staff sessions after 15. Merely watching live updates does not count as activity. Sign out on shared devices and close all tabs.
 
